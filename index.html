@@ -76,7 +76,12 @@ dialog::backdrop{background:rgba(10,14,22,.55)}
 .vstate{margin:0;font-size:14px;color:var(--blue)}.vstate:empty{display:none}.vstate.bad{color:var(--red)}
 .mic svg{width:24px;height:24px}
 .f{display:grid;gap:4px}
-.f>span{font-size:14px;color:var(--soft)}
+.f>span,.f>label{font-size:14px;color:var(--soft)}
+.fm{display:flex;gap:6px}.fm input{flex:1}
+.fmic{width:46px;min-height:46px;flex:none;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--blue);display:grid;place-items:center;padding:0}
+.money .fmic{border:0;border-left:1px solid var(--line);border-radius:0 10px 10px 0;background:none}
+.fmic svg{width:20px;height:20px}.fmic.on{background:var(--red);color:#fff;animation:pulse 1.2s infinite}.fmic.wait{opacity:.6}
+.hot{outline:3px solid var(--red)!important;outline-offset:1px}
 .f input,.f textarea{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:16px;background:var(--card);min-height:46px;width:100%}
 .two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}
 .money{display:flex;align-items:center;border:1px solid var(--line);border-radius:10px;padding-left:12px;background:var(--card)}
@@ -154,16 +159,16 @@ dialog::backdrop{background:rgba(10,14,22,.55)}
     <div class="dh"><h2 id="eTitle">Agregar producto</h2><button class="x" type="button" data-close aria-label="Cerrar">×</button></div>
     <div class="db">
       <div class="voice" id="voiceBox">
-        <p id="vHelp">Di, por ejemplo: <em>“Aceite Primor 900 ml, 12 soles con 50”</em>. También puedes escribirlo.</p>
+        <p id="vHelp">Primero di el producto y la marca (<em>“aceite Cocinero de un litro”</em>), y después el precio (<em>“nueve soles con cincuenta”</em>). También puedes escribirlos abajo.</p>
         <div class="vrow">
-          <textarea id="said" rows="2" placeholder="Nombre y precio…" aria-label="Nombre y precio dicho o escrito"></textarea>
+          <textarea id="said" hidden rows="2" placeholder="Nombre y precio…" aria-label="Nombre y precio dicho o escrito"></textarea>
           <button class="mic" id="mic" type="button" aria-label="Dictar nombre y precio" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span id="micTxt">Toca para hablar</span></button>
         </div>
         <p class="vstate" id="vState" aria-live="polite"></p>
       </div>
       <div class="two">
-        <label class="f"><span>Nombre y marca</span><input id="fName" placeholder="Nombre del producto" autocomplete="off"></label>
-        <label class="f"><span>Precio</span><div class="money"><span aria-hidden="true">S/</span><input id="fPrice" inputmode="decimal" placeholder="0.00" autocomplete="off"></div></label>
+        <div class="f"><label for="fName">Producto y marca</label><div class="fm"><input id="fName" placeholder="Ej. Aceite Cocinero 1 L" autocomplete="off"><button class="fmic" type="button" data-dict="name" aria-label="Dictar el producto" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div></div>
+        <div class="f"><label for="fPrice">Precio</label><div class="money"><span aria-hidden="true">S/</span><input id="fPrice" inputmode="decimal" placeholder="0.00" autocomplete="off"><button class="fmic" type="button" data-dict="price" aria-label="Dictar el precio" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div></div>
       </div>
       <label class="f"><span>Categoría (opcional)</span><input id="fCat" list="cats" placeholder="Ej. Bebidas, Limpieza, Ferretería" autocomplete="off"></label>
       <datalist id="cats"></datalist>

@@ -221,7 +221,7 @@ function openEdit(p, back) {
   setThumb(src, p?.fotoDe ? 'Imagen: ' + p.fotoDe : (src ? 'Tu foto' : (p ? 'Sin foto' : 'Al escribir el nombre busco una imagen en internet.')));
   paintAlts(); $('gLink').hidden = true;
   $('edit').showModal();
-  if (!p && engine) startDict('add'); else if (!p) $('said').focus();
+  if (!p && engine) startDict('add'); else if (!p) $('fName').focus();
 }
 function setThumb(src, note) {
   $('thumb').innerHTML = src ? `<img src="${esc(src)}" alt="Imagen del producto">` : 'Sin foto';
@@ -317,7 +317,7 @@ if (engine === 'whisper' && !canRec) engine = null;
 if (!engine) engine = SR && !isOpera ? 'nativo' : (canRec ? 'whisper' : '');
 const LANGS = ['es-PE', 'es-419', 'es-US', 'es-ES', 'es-MX', ''];
 let rec = null, dTarget = null, dBase = '', phase = '', langI = Number(ls.get('catalogo.lang') || 0) || 0, heard = false, started = false, watch = 0;
-if (engine) { $('mic').hidden = false; $('qMic').hidden = false; }
+if (engine) { $('mic').hidden = false; $('qMic').hidden = false; document.querySelectorAll('.fmic').forEach(b => b.hidden = false); }
 else $('vHelp').textContent = 'Escribe el nombre y el precio, por ejemplo: “Aceite Primor 900 ml 12.50”. También puedes usar el micrófono de tu teclado.';
 
 // los mensajes del dictado salen dentro de la ventana (un aviso suelto quedaría detrás de ella)
@@ -326,17 +326,52 @@ function vSay(msg, bad) {
   $('vState').textContent = msg || ''; $('vState').classList.toggle('bad', !!bad);
 }
 function paintMic() {
-  const add = dTarget === 'add';
-  $('mic').classList.toggle('on', add && phase === 'listen');
-  $('mic').classList.toggle('wait', add && (phase === 'prep' || phase === 'think'));
-  $('micTxt').textContent = !add ? 'Toca para hablar' : phase === 'prep' ? 'Preparando el micrófono…' : phase === 'think' ? 'Entendiendo lo que dijiste…' : phase === 'listen' ? 'Escuchando… toca para terminar' : 'Toca para hablar';
+  const inForm = dTarget === 'name' || dTarget === 'price', what = dTarget === 'price' ? 'el precio' : 'el producto';
+  $('mic').classList.toggle('on', inForm && phase === 'listen');
+  $('mic').classList.toggle('wait', inForm && (phase === 'prep' || phase === 'think'));
+  $('micTxt').textContent = !inForm ? 'Toca para hablar' : phase === 'prep' ? 'Preparando el micrófono…' : phase === 'think' ? 'Entendiendo ' + what + '…' : phase === 'listen' ? 'Di ' + what + '… toca para terminar' : 'Toca para hablar';
+  document.querySelectorAll('.fmic').forEach(b => { const me = b.dataset.dict === dTarget; b.classList.toggle('on', me && phase === 'listen'); b.classList.toggle('wait', me && (phase === 'prep' || phase === 'think')); });
+  $('fName').classList.toggle('hot', dTarget === 'name' && !!phase);
+  $('fPrice').closest('.money').classList.toggle('hot', dTarget === 'price' && !!phase);
   $('qMic').classList.toggle('on', dTarget === 'q' && phase === 'listen');
 }
 function endDict() { phase = ''; dTarget = null; rec = null; paintMic(); }
+let flow = false, gotText = false;
 function putText(target, txt) {
-  const v = (dBase + ' ' + txt).replace(/\s+/g, ' ').trim();
-  if (target === 'add') { $('said').value = v; fillFromSaid(); }
-  else { $('q').value = v; query = v; render(); }
+  txt = String(txt || '').replace(/\s+/g, ' ').trim();
+  if (txt) gotText = true;
+  if (target === 'name') {
+    // si dijo también el precio con "soles"/"con", se separa; si no, todo es el nombre
+    const w = wordsToDigits(txt), r = parse(txt);
+    if (r.price != null && /\b(soles?|s\/|lucas?|c[eé]ntimos?|con \d|precio|cuesta|vale)\b/i.test(w)) { $('fName').value = r.name; $('fPrice').value = r.price.toFixed(2); }
+    else $('fName').value = clean(w);
+    nameChanged();
+  } else if (target === 'price') {
+    const v = parsePrice(txt); if (v != null) $('fPrice').value = v.toFixed(2);
+  } else { const v = (dBase + ' ' + txt).trim(); $('q').value = v; query = v; render(); }
+}
+function parsePrice(raw) {
+  const t = wordsToDigits(String(raw)).toLowerCase().replace(/[.!?]+$/, '').replace(/(\d)\s*[-–:]\s*(\d{2})\b/g, '$1 $2').replace(/,(?=\d{1,2}\b)/g, '.');
+  const two = t.match(/^\D*?(\d+)\s+(?:soles?\s+)?(?:con\s+)?(\d{1,2})(?:\s*c[eé]ntimos?)?\D*$/);
+  if (two) return Number(two[1]) + Number(two[2].padEnd(2, '0').slice(0, 2)) / 100;
+  const m = t.match(/(\d+(?:\.\d{1,2})?)/);
+  if (m && /c[eé]ntimos?/.test(t) && !/sol/.test(t) && !m[1].includes('.')) return Number(m[1]) / 100;
+  const r = parse('precio ' + t).price;
+  return r != null ? r : (m ? Number(m[1]) : null);
+}
+// vocabulario para Whisper: marcas y productos comunes en Perú + lo que ya anotaste
+const VOCAB = 'aceite Primor, aceite Cocinero, aceite Ideal, arroz Costeño, arroz Paisana, azúcar rubia, leche Gloria, leche Laive, yogur, fideos Don Vittorio, fideos Molitalia, atún Florida, atún Campomar, Inca Kola, Coca Cola, Pepsi, agua San Luis, agua Cielo, detergente Bolívar, Ariel, Opal, Sapolio, lejía Clorox, jabón, papel higiénico Elite, Suave, galletas Soda Field, Casino, chocolate Sublime, café Altomayo, Nescafé, avena Quaker, harina Blanca Flor, margarina Dorina, mayonesa Alacena, sal Emsal, sillao, vinagre, gaseosa, cerveza Pilsen, Cristal, Cusqueña, un litro, medio kilo, 900 ml, paquete, botella, lata, bolsa';
+function promptFor(target) {
+  if (target === 'price') return 'Precio en soles.';
+  if (target === 'q') return 'Buscar: ' + [...new Set(items.slice(-30).map(p => p.name))].join(', ');
+  const mine = [...new Set(items.slice().sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 25).map(p => p.name))].join(', ');
+  return (VOCAB + (mine ? ', ' + mine : '')).slice(-700);
+}
+function sayNow(t) { return t === 'price' ? 'Ahora di el precio, por ejemplo “nueve soles con cincuenta”.' : t === 'name' ? 'Di el producto y la marca, por ejemplo “aceite Cocinero de un litro”.' : 'Di lo que buscas.'; }
+// al terminar el producto, pasa solo al precio
+function afterStep(target) {
+  if (target === 'name' && flow && gotText && !$('fPrice').value && $('edit').open) { setTimeout(() => { if ($('edit').open && !phase) startDict('price', true); }, 250); return true; }
+  flow = false; return false;
 }
 function doneMsg() { return $('fPrice').value ? 'Listo. Revisa el nombre y el precio y guarda.' : 'Listo. No escuché el precio: escríbelo en Precio.'; }
 const DENIED = 'El micrófono está bloqueado para esta app. Toca el candado junto a la dirección (o el menú → Configuración del sitio) → Micrófono → Permitir. En el celular revisa también Ajustes → Aplicaciones → tu navegador → Permisos → Micrófono. Mientras tanto puedes escribir.';
@@ -344,17 +379,19 @@ function micError(e) { return e && (e.name === 'NotAllowedError' || e.name === '
 
 let cancelRec = false;
 function stopDict(cancel) {
-  if (cancel) cancelRec = true;
+  if (cancel) { cancelRec = true; flow = false; }
   if (rec) { try { rec.stop(); } catch {} }
   if (recorder && recorder.state === 'recording') { try { recorder.stop(); } catch {} }
 }
-async function startDict(target) {
+async function startDict(target, chained) {
   if (!engine) return;
   if (phase === 'prep' || phase === 'think') return; // ya está trabajando: no arrancar dos veces
-  if (phase === 'listen') { stopDict(); return; }   // tocar mientras escucha = terminar
-  dTarget = target; dBase = target === 'add' ? $('said').value.trim() : ''; cancelRec = false;
+  if (phase === 'listen') { flow = false; stopDict(); return; }   // tocar mientras escucha = terminar
+  if (!chained) flow = target === 'add';
+  if (target === 'add') target = 'name';
+  dTarget = target; dBase = ''; cancelRec = false; gotText = false;
   if (target === 'q') $('q').value = '';
-  phase = 'prep'; paintMic(); vSay('Preparando el micrófono…');
+  phase = 'prep'; paintMic(); vSay(chained ? 'Ahora el precio…' : 'Preparando el micrófono…');
   if (engine === 'whisper') return startWhisper(target);
   // Pide el micrófono en cada toque: si el navegador aún no tiene tu respuesta, muestra el aviso de permiso.
   try { const m = await navigator.mediaDevices.getUserMedia({audio: true}); m.getTracks().forEach(t => t.stop()); await new Promise(r => setTimeout(r, 350)); }
@@ -374,7 +411,7 @@ function listen(target) {
   const r = rec = new SR();
   if (LANGS[langI]) r.lang = LANGS[langI];
   r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
-  r.onstart = r.onaudiostart = () => { if (!started) { started = true; clearTimeout(watch); phase = 'listen'; paintMic(); vSay('Habla ahora: nombre y precio.'); } };
+  r.onstart = r.onaudiostart = () => { if (!started) { started = true; clearTimeout(watch); phase = 'listen'; paintMic(); vSay(sayNow(target)); } };
   r.onresult = ev => { let txt = ''; for (const res of ev.results) txt += res[0].transcript + ' '; if (txt.trim()) heard = true; putText(target, txt); };
   r.onerror = ev => {
     const e = ev.error;
@@ -389,9 +426,10 @@ function listen(target) {
   r.onend = () => {
     clearTimeout(watch);
     if (rec !== r) return;
+    const bad = $('vState').classList.contains('bad');
     if (!heard) vSay('No te escuché. Toca el botón y habla más cerca.', true);
-    else if (target === 'add' && !$('vState').classList.contains('bad')) vSay(doneMsg());
     endDict();
+    if (heard && !bad && target !== 'q' && !afterStep(target)) vSay(doneMsg());
   };
   try { r.start(); } catch { toWhisper(target, 'Uso el reconocimiento de voz de la app.'); return; }
   clearTimeout(watch);
@@ -424,9 +462,9 @@ function showDl() {
   if (!tot) return;
   const pct = Math.min(100, Math.round(got / tot * 100));
   const msg = `Descargando el reconocimiento de voz (solo la primera vez): ${pct} % de ${Math.round(tot / 1e6)} MB`;
-  vSay(phase === 'listen' ? 'Habla ahora: nombre y precio. ' + msg : msg);
+  vSay(phase === 'listen' ? sayNow(dTarget) + ' ' + msg : msg);
 }
-const transcribe = audio => whisper().then(() => new Promise((res, rej) => { const id = ++wId; wJobs.set(id, {res, rej}); worker.postMessage({t: 'run', id, audio}, [audio.buffer]); }));
+const transcribe = (audio, prompt) => whisper().then(() => new Promise((res, rej) => { const id = ++wId; wJobs.set(id, {res, rej}); worker.postMessage({t: 'run', id, audio, prompt}, [audio.buffer]); }));
 
 let recorder = null, stream = null, meter = 0, meterAc = null, chunks = [];
 async function startWhisper(target) {
@@ -441,7 +479,7 @@ async function startWhisper(target) {
   recorder.onstop = () => finishWhisper(target);
   recorder.start();
   phase = 'listen'; paintMic();
-  vSay('Habla ahora: nombre y precio. Toca el botón al terminar.'); showDl();
+  vSay(sayNow(target)); showDl();
   // termina solo tras ~2 s de silencio después de hablar (o a los 25 s)
   try {
     meterAc = new AudioContext(); const an = meterAc.createAnalyser(); an.fftSize = 1024;
@@ -465,18 +503,21 @@ async function finishWhisper(target) {
     const audio = new Float32Array(ab.getChannelData(0));
     let peak = 0; for (let i = 0; i < audio.length; i += 4) peak = Math.max(peak, Math.abs(audio[i]));
     if (audio.length < 8000 || peak < 0.02) { vSay('No te escuché. Toca el botón y habla más cerca.', true); endDict(); return; }
-    let text = await transcribe(audio);
+    let text = await transcribe(audio, promptFor(target));
     if (cancelRec) { endDict(); return; }
     // Whisper a veces "inventa" frases de cierre cuando no hay voz clara
     if (/^[¡!¿\s]*(gracias( por ver)?|suscr[ií]bete|subt[ií]tulos|amara\.org|\[.*\]|\(.*\))[.!\s]*$/i.test(text)) text = '';
     text = text.replace(/[.。]+$/, '');
-    if (!text) vSay('No te escuché bien. Toca el botón y vuelve a decirlo.', true);
-    else { putText(target, text); if (target === 'add') vSay(doneMsg()); }
+    if (!text) { vSay('No te escuché bien. Toca el botón y vuelve a decirlo.', true); flow = false; endDict(); return; }
+    putText(target, text); endDict();
+    if (target !== 'q' && !afterStep(target)) vSay(doneMsg());
+    return;
   } catch (e) { vSay('No pude entender el audio: ' + (e.message || e) + '. Revisa tu internet (la primera vez descarga el reconocimiento) o escríbelo.', true); }
-  endDict();
+  flow = false; endDict();
 }
 
 $('mic').onclick = () => startDict('add');
+document.querySelectorAll('.fmic').forEach(b => b.onclick = () => startDict(b.dataset.dict));
 $('qMic').onclick = () => startDict('q');
 $('edit').addEventListener('close', () => { if (dTarget === 'add') stopDict(true); searchGen++; clearTimeout(searchT); });
 
@@ -590,5 +631,5 @@ paintInst();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 load();
-window.__parse = parse; window.__transcribe = transcribe; window.__search = searchImages;
+window.__parse = parse; window.__transcribe = transcribe; window.__promptFor = promptFor; window.__parsePrice = parsePrice; window.__search = searchImages;
 }
