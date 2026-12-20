@@ -215,7 +215,7 @@ function openEdit(p, back) {
   reopen = !!back; current = p || null; imgManual = !!p; cands = []; img = {k: 'keep'};
   $('eTitle').textContent = p ? 'Editar producto' : 'Agregar producto';
   $('voiceBox').hidden = !!p;
-  $('said').value = ''; $('eMsg').textContent = '';
+  $('said').value = ''; $('eMsg').textContent = ''; $('vState').textContent = '';
   $('fName').value = p?.name || ''; $('fPrice').value = p?.price != null ? p.price.toFixed(2) : ''; $('fCat').value = p?.cat || cat || ''; $('fDesc').value = p?.desc || '';
   const src = p ? imgSrc(p) : '';
   setThumb(src, p?.fotoDe ? 'Imagen: ' + p.fotoDe : (src ? 'Tu foto' : (p ? 'Sin foto' : 'Al escribir el nombre busco una imagen en internet.')));
@@ -307,29 +307,72 @@ $('form').onsubmit = async e => {
 
 /* ================= Dictado (reconocimiento de voz del navegador) ================= */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, dTarget = null, dBase = '';
+const LANGS = ['es-PE', 'es-419', 'es-US', 'es-ES', 'es-MX', ''];
+let rec = null, dTarget = null, dBase = '', langI = Number(ls.get('catalogo.lang') || 0) || 0, heard = false, started = false, watch = 0;
 if (SR) { $('mic').hidden = false; $('qMic').hidden = false; }
-else $('vHelp').textContent = 'Escribe el nombre y el precio, por ejemplo: “Aceite Primor 900 ml 12.50”. (Este navegador no tiene dictado por voz; en Chrome sí.)';
+else $('vHelp').textContent = 'Escribe el nombre y el precio, por ejemplo: “Aceite Primor 900 ml 12.50”. También puedes usar el micrófono de tu teclado.';
+// los mensajes del dictado salen dentro de la ventana (un aviso suelto quedaría detrás de ella)
+function vSay(msg, bad) {
+  if (dTarget === 'q' || !$('edit').open) { if (msg && bad) toast(msg); return; }
+  $('vState').textContent = msg || ''; $('vState').classList.toggle('bad', !!bad);
+}
 function stopDict() { if (rec) { try { rec.stop(); } catch {} } }
-function startDict(target) {
+async function micReady() {
+  // Si el navegador aún no pidió permiso del micrófono, lo pide aquí (así aparece la ventanita de permiso).
+  try {
+    const st = navigator.permissions && (await navigator.permissions.query({name: 'microphone'})).state;
+    if (st === 'denied') return 'denied';
+    if (st === 'granted') return 'ok';
+  } catch {}
+  if (!navigator.mediaDevices?.getUserMedia) return 'ok';
+  try { const m = await navigator.mediaDevices.getUserMedia({audio: true}); m.getTracks().forEach(t => t.stop()); await new Promise(r => setTimeout(r, 350)); return 'ok'; }
+  catch (e) { return e && e.name === 'NotAllowedError' ? 'denied' : (e && e.name === 'NotFoundError' ? 'nomic' : 'ok'); }
+}
+const DENIED = 'El micrófono está bloqueado para esta app. Ábrelo en Chrome: toca el candado (o ⋮ → Información del sitio) → Permisos → Micrófono → Permitir. También revisa en Ajustes del celular → Aplicaciones → Chrome → Permisos → Micrófono. Mientras tanto puedes escribir o usar el micrófono del teclado.';
+async function startDict(target) {
   if (!SR) return;
   if (rec) { const was = dTarget; stopDict(); if (was === target) return; }
-  dTarget = target; dBase = target === 'add' ? $('said').value.trim() : '';
+  dTarget = target; paintMic();
+  vSay('Preparando el micrófono…');
+  const ok = await micReady();
+  if (dTarget !== target) return;
+  if (ok !== 'ok') { vSay(ok === 'denied' ? DENIED : 'No encuentro un micrófono en este equipo.', true); dTarget = null; paintMic(); return; }
+  listen(target);
+}
+function listen(target) {
+  dBase = target === 'add' ? $('said').value.trim() : '';
+  heard = false; started = false;
   const r = rec = new SR();
-  r.lang = 'es-PE'; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+  if (LANGS[langI]) r.lang = LANGS[langI];
+  r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+  r.onstart = r.onaudiostart = () => { if (!started) { started = true; clearTimeout(watch); vSay('Escuchando… di el nombre y el precio. Toca el micrófono otra vez al terminar.'); } };
   r.onresult = ev => {
     let txt = ''; for (const res of ev.results) txt += res[0].transcript + ' ';
+    if (txt.trim()) heard = true;
     const v = (dBase + ' ' + txt).replace(/\s+/g, ' ').trim();
-    if (dTarget === 'add') { $('said').value = v; fillFromSaid(); }
+    if (target === 'add') { $('said').value = v; fillFromSaid(); vSay('Escuchando…'); }
     else { $('q').value = v; query = v; render(); }
   };
   r.onerror = ev => {
-    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') toast('Permite el micrófono para dictar, o escríbelo.');
-    else if (ev.error === 'network') toast('El dictado necesita internet. Puedes escribirlo.');
+    const e = ev.error;
+    if (e === 'language-not-supported' && langI < LANGS.length - 1) { langI++; ls.set('catalogo.lang', String(langI)); r.onend = null; rec = null; listen(target); return; }
+    heard = true; // el mensaje de error ya explica lo que pasó
+    if (e === 'not-allowed' || e === 'service-not-allowed') vSay(DENIED, true);
+    else if (e === 'network') vSay('El dictado necesita internet. Revisa la conexión o escríbelo.', true);
+    else if (e === 'audio-capture') vSay('Otra app está usando el micrófono, o no hay micrófono. Ciérrala y vuelve a tocar el micrófono.', true);
+    else if (e === 'no-speech') vSay('No te escuché. Toca el micrófono y habla más cerca.', true);
+    else if (e !== 'aborted') vSay('El dictado falló (' + e + '). Puedes escribirlo o usar el micrófono del teclado.', true);
   };
-  r.onend = () => { if (rec === r) { rec = null; dTarget = null; } paintMic(); };
-  try { r.start(); } catch { rec = null; dTarget = null; }
-  paintMic();
+  r.onend = () => {
+    clearTimeout(watch);
+    if (rec === r) { rec = null; dTarget = null; }
+    paintMic();
+    if (!heard) vSay(started ? 'No te escuché. Toca el micrófono y habla más cerca.' : 'El dictado no arrancó en este navegador. Usa Chrome, o el micrófono del teclado.', true);
+    else if (target === 'add' && !$('vState').classList.contains('bad')) vSay($('fPrice').value ? 'Listo. Revisa el nombre y el precio y guarda.' : 'Listo. No escuché el precio: escríbelo en Precio.');
+  };
+  try { r.start(); } catch (err) { rec = null; dTarget = null; paintMic(); vSay('El dictado no pudo empezar: ' + (err.message || err), true); return; }
+  clearTimeout(watch);
+  watch = setTimeout(() => { if (rec === r && !started) { try { r.abort(); } catch {} } }, 6000);
 }
 function paintMic() { $('mic').classList.toggle('on', dTarget === 'add'); $('qMic').classList.toggle('on', dTarget === 'q'); }
 $('mic').onclick = () => startDict('add');
