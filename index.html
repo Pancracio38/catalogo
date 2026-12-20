@@ -81,6 +81,7 @@ dialog::backdrop{background:rgba(10,14,22,.55)}
 .fmic{width:46px;min-height:46px;flex:none;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--blue);display:grid;place-items:center;padding:0}
 .money .fmic{border:0;border-left:1px solid var(--line);border-radius:0 10px 10px 0;background:none}
 .fmic svg{width:20px;height:20px}.fmic.on{background:var(--red);color:#fff;animation:pulse 1.2s infinite}.fmic.wait{opacity:.6}
+.sug{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;font-size:13px;color:var(--soft)}.sug .chip{min-height:36px;font-size:14px}
 .hot{outline:3px solid var(--red)!important;outline-offset:1px}
 .f input,.f textarea{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:16px;background:var(--card);min-height:46px;width:100%}
 .two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}
@@ -167,7 +168,7 @@ dialog::backdrop{background:rgba(10,14,22,.55)}
         <p class="vstate" id="vState" aria-live="polite"></p>
       </div>
       <div class="two">
-        <div class="f"><label for="fName">Producto y marca</label><div class="fm"><input id="fName" placeholder="Ej. Aceite Cocinero 1 L" autocomplete="off"><button class="fmic" type="button" data-dict="name" aria-label="Dictar el producto" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div></div>
+        <div class="f"><label for="fName">Producto y marca</label><div class="fm"><input id="fName" placeholder="Ej. Aceite Cocinero 1 L" autocomplete="off"><button class="fmic" type="button" data-dict="name" aria-label="Dictar el producto" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div><div class="sug" id="sug" hidden></div></div>
         <div class="f"><label for="fPrice">Precio</label><div class="money"><span aria-hidden="true">S/</span><input id="fPrice" inputmode="decimal" placeholder="0.00" autocomplete="off"><button class="fmic" type="button" data-dict="price" aria-label="Dictar el precio" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div></div>
       </div>
       <label class="f"><span>Categoría (opcional)</span><input id="fCat" list="cats" placeholder="Ej. Bebidas, Limpieza, Ferretería" autocomplete="off"></label>
@@ -212,6 +213,7 @@ dialog::backdrop{background:rgba(10,14,22,.55)}
 
 <input type="file" id="impFile" accept="application/json,.json" hidden>
 <div class="toast" id="toast" hidden role="status"><span id="tMsg"></span><button type="button" id="tBtn" hidden></button></div>
+<script src="lexico.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

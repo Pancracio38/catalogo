@@ -219,7 +219,7 @@ function openEdit(p, back) {
   $('fName').value = p?.name || ''; $('fPrice').value = p?.price != null ? p.price.toFixed(2) : ''; $('fCat').value = p?.cat || cat || ''; $('fDesc').value = p?.desc || '';
   const src = p ? imgSrc(p) : '';
   setThumb(src, p?.fotoDe ? 'Imagen: ' + p.fotoDe : (src ? 'Tu foto' : (p ? 'Sin foto' : 'Al escribir el nombre busco una imagen en internet.')));
-  paintAlts(); $('gLink').hidden = true;
+  paintAlts(); $('gLink').hidden = true; showSug([]);
   $('edit').showModal();
   if (!p && engine) startDict('add'); else if (!p) $('fName').focus();
 }
@@ -259,7 +259,8 @@ function fillFromSaid() {
   $('eMsg').textContent = '';
 }
 $('said').addEventListener('input', fillFromSaid);
-$('fName').addEventListener('input', nameChanged);
+$('fName').addEventListener('input', () => { showSug([]); nameChanged(); });
+$('sug').onclick = e => { const b = e.target.closest('[data-sug]'); if (b) { $('fName').value = clean(b.dataset.sug); showSug([]); nameChanged(); } };
 $('webBtn').onclick = () => { imgManual = false; webSearch(true); };
 $('alts').onclick = e => { const b = e.target.closest('.alt'); if (b) { imgManual = true; useCand(cands[+b.dataset.i]); } };
 $('fImg').onchange = async e => {
@@ -305,6 +306,84 @@ $('form').onsubmit = async e => {
   finally { $('saveBtn').disabled = false; $('saveBtn').textContent = 'Guardar producto'; }
 };
 
+/* ================= Corregir lo escuchado con el diccionario de productos y marcas ================= */
+// Clave "fonética" del español: así "asaite" y "aceite", o "dombitorio" y "Don Vittorio", quedan cerca.
+function fkey(s) {
+  return norm(s).replace(/[^a-z0-9ñ]/g, '').replace(/ch/g, 'C').replace(/ll/g, 'y').replace(/qu/g, 'k').replace(/c(?=[ei])/g, 's').replace(/c/g, 'k')
+    .replace(/z/g, 's').replace(/v/g, 'b').replace(/h/g, '').replace(/g(?=[ei])/g, 'j').replace(/x/g, 'ks').replace(/w/g, 'u').replace(/ñ/g, 'n').replace(/y$/, 'i').replace(/(.)\1+/g, '$1');
+}
+function lev(a, b) {
+  if (a === b) return 0; const m = a.length, n = b.length; if (!m || !n) return m || n;
+  let prev = Array.from({length: n + 1}, (_, j) => j);
+  for (let i = 1; i <= m; i++) { const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+  return prev[n];
+}
+const sim = (a, b) => 1 - lev(a, b) / Math.max(a.length, b.length, 1);
+const STOPW = new Set(['de', 'del', 'con', 'la', 'el', 'los', 'las', 'y', 'en', 'a', 'al', 'para', 'sin', 'un', 'una', 'su', 'por']);
+let lexCache = null, lexN = -1;
+function lexicon() {
+  if (lexCache && lexN === items.length) return lexCache;
+  const L = window.LEXICO || {productos: [], marcas: []}, map = new Map();
+  const add = (text, kind) => { const k = fkey(text); if (k.length >= 3 && !map.has(k)) map.set(k, {text, kind, k}); };
+  L.productos.forEach(w => add(w, 'prod'));
+  L.marcas.forEach(w => add(w, 'marca'));
+  // palabras de tus productos (con su forma escrita, por ejemplo marcas que no están en la lista)
+  for (const p of items) for (const w of String(p.name).split(/\s+/)) if (/^[\p{L}]{4,}$/u.test(w) && !STOPW.has(norm(w))) add(w, /^\p{Lu}/u.test(w) ? 'marca' : 'prod');
+  lexCache = [...map.values()]; lexN = items.length; return lexCache;
+}
+function bestMatch(raw, afterProduct, kinds, first) {
+  const k = fkey(raw); if (k.length < 3) return null;
+  let best = null, bs = 0;
+  for (const e of lexicon()) {
+    if (kinds && !kinds.includes(e.kind)) continue;
+    if (Math.abs(e.k.length - k.length) > Math.max(3, e.k.length * 0.5)) continue;
+    const s = sim(k, e.k);
+    const need = e.k === k ? 0 : e.k.length < 5 ? 0.8 : (afterProduct && e.kind === 'marca' ? 0.55 : first && e.kind === 'prod' ? 0.6 : 0.7);
+    if (s >= need && s > bs) { bs = s; best = {...e, score: s}; }
+  }
+  return best;
+}
+// recorre las palabras y reemplaza grupos de 1 a 3 palabras por la entrada del diccionario más parecida
+function corregir(text) {
+  const words = String(text).replace(/[.,;:!?]+/g, ' ').split(/\s+/).filter(Boolean), out = [];
+  let i = 0, afterProd = false, slot = null;
+  while (i < words.length) {
+    if (/\d/.test(words[i])) { out.push(words[i]); i++; continue; }
+    let pick = null, used = 1;
+    for (let len = Math.min(3, words.length - i); len >= 1; len--) {
+      const win = words.slice(i, i + len); if (win.some(w => /\d/.test(w))) continue;
+      if (len === 1 && STOPW.has(norm(win[0]))) break;
+      const m = bestMatch(win.join(' '), afterProd, null, i === 0 && len > 1);
+      if (!m) continue;
+      // no "comerse" un "de"/"con" si sin él la palabra ya coincide igual o mejor
+      if (len > 1 && STOPW.has(norm(win[0]))) { const m2 = bestMatch(win.slice(1).join(' '), afterProd, null, false); if (m2 && m2.score + 0.05 >= m.score) continue; }
+      if (!pick || m.score > pick.score + 0.02 || (m.score >= pick.score - 0.02 && len > used)) { pick = m; used = len; }
+    }
+    if (pick) {
+      const orig = words.slice(i, i + used).join(' ');
+      if (pick.kind === 'marca' && !slot) slot = {at: out.length, raw: orig};
+      out.push(pick.kind === 'marca' || norm(orig) !== norm(pick.text) ? pick.text : orig);
+      afterProd = pick.kind === 'prod'; i += used;
+    } else {
+      if (afterProd && !slot && !STOPW.has(norm(words[i]))) slot = {at: out.length, raw: words[i]};
+      out.push(words[i]); if (!STOPW.has(norm(words[i]))) afterProd = false; i++;
+    }
+  }
+  return {text: out.join(' '), words: out, slot};
+}
+// otras marcas parecidas para ofrecer "¿Quisiste decir?"
+function sugerencias(c) {
+  if (!c.slot) return [];
+  const k = fkey(c.slot.raw), cur = norm(c.words[c.slot.at]);
+  return lexicon().filter(e => e.kind === 'marca' && norm(e.text) !== cur).map(e => ({e, s: sim(k, e.k)})).filter(x => x.s >= 0.45).sort((a, b) => b.s - a.s).slice(0, 3)
+    .map(x => { const w = c.words.slice(); w[c.slot.at] = x.e.text; return w.join(' '); });
+}
+function showSug(list) {
+  const el = $('sug');
+  el.hidden = !list.length;
+  el.innerHTML = list.length ? '<span>¿Quisiste decir?</span>' + list.map(t => `<button type="button" class="chip" data-sug="${esc(t)}">${esc(t.charAt(0).toUpperCase() + t.slice(1))}</button>`).join('') : '';
+}
+
 /* ================= Dictado ================= */
 // Dos motores: el dictado del navegador (Chrome, Edge, Samsung) y Whisper dentro de la app
 // (voz-worker.js) para navegadores como Opera, que tienen la función pero no la hacen funcionar.
@@ -345,6 +424,10 @@ function putText(target, txt) {
     const w = wordsToDigits(txt), r = parse(txt);
     if (r.price != null && /\b(soles?|s\/|lucas?|c[eé]ntimos?|con \d|precio|cuesta|vale)\b/i.test(w)) { $('fName').value = r.name; $('fPrice').value = r.price.toFixed(2); }
     else $('fName').value = clean(w);
+    // corrige con el diccionario y ofrece otras marcas parecidas
+    const c = corregir($('fName').value);
+    if (c.text) $('fName').value = clean(c.text);
+    showSug(sugerencias(c));
     nameChanged();
   } else if (target === 'price') {
     const v = parsePrice(txt); if (v != null) $('fPrice').value = v.toFixed(2);
@@ -438,6 +521,8 @@ function listen(target) {
 }
 
 /* ----- motor 2: Whisper dentro de la app ----- */
+let vozModel = ls.get('catalogo.modelo') || 'base';
+function setModel(m) { if (m === vozModel) return; vozModel = m; ls.set('catalogo.modelo', m); if (worker) { worker.terminate(); worker = null; dl = {}; dlOn = false; } }
 let worker = null, wReady = null, wJobs = new Map(), wId = 0, dl = {}, dlOn = false;
 function whisper() {
   if (!worker) {
@@ -452,7 +537,7 @@ function whisper() {
       worker.onerror = e => { rej(new Error(e.message || 'no se pudo cargar')); };
     });
     wReady.catch(() => { worker && worker.terminate(); worker = null; dl = {}; dlOn = false; });
-    worker.postMessage({t: 'load'});
+    worker.postMessage({t: 'load', model: vozModel});
   }
   return wReady;
 }
@@ -464,7 +549,7 @@ function showDl() {
   const msg = `Descargando el reconocimiento de voz (solo la primera vez): ${pct} % de ${Math.round(tot / 1e6)} MB`;
   vSay(phase === 'listen' ? sayNow(dTarget) + ' ' + msg : msg);
 }
-const transcribe = (audio, prompt) => whisper().then(() => new Promise((res, rej) => { const id = ++wId; wJobs.set(id, {res, rej}); worker.postMessage({t: 'run', id, audio, prompt}, [audio.buffer]); }));
+const transcribe = (audio, prompt) => whisper().then(() => new Promise((res, rej) => { const id = ++wId; wJobs.set(id, {res, rej}); worker.postMessage({t: 'run', id, audio, prompt, model: vozModel}, [audio.buffer]); }));
 
 let recorder = null, stream = null, meter = 0, meterAc = null, chunks = [];
 async function startWhisper(target) {
@@ -563,6 +648,7 @@ $('menuBtn').onclick = () => {
     <button class="btn" type="button" data-act="export">Guardar copia de seguridad</button>
     <button class="btn" type="button" data-act="import">Restaurar una copia</button>
     ${SR && canRec ? `<button class="btn" type="button" data-act="voz">Voz: ${engine === 'whisper' ? 'reconocimiento de la app' : 'dictado del navegador'} (cambiar)</button>` : ''}
+    ${engine === 'whisper' ? `<button class="btn" type="button" data-act="modelo">${vozModel === 'small' ? 'Voz precisa activada (lenta) — volver a la rápida' : 'Usar voz más precisa (más lenta, descarga ~250 MB)'}</button>` : ''}
     ${sin ? `<button class="btn" type="button" data-act="fotos">Buscar imágenes para ${sin} producto${sin === 1 ? '' : 's'} sin foto</button>` : ''}
     <p class="meta" style="margin:0">Imágenes automáticas: Open Food Facts, Wikipedia y Wikimedia Commons.</p>`);
 };
@@ -580,6 +666,8 @@ async function menuAct(a) {
     const u = URL.createObjectURL(blob), l = document.createElement('a'); l.href = u; l.download = f; document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000);
     $('sheet').close(); toast('Copia guardada: ' + f);
   } else if (a === 'import') $('impFile').click();
+  else if (a === 'voz') { engine = engine === 'whisper' ? 'nativo' : 'whisper'; ls.set('catalogo.voz', engine); $('sheet').close(); toast(engine === 'whisper' ? 'Voz: reconocimiento de la app (funciona en Opera)' : 'Voz: dictado del navegador (Chrome, Edge)'); }
+  else if (a === 'modelo') { setModel(vozModel === 'small' ? 'base' : 'small'); $('sheet').close(); toast(vozModel === 'small' ? 'Voz precisa activada: la próxima vez descarga el modelo (~250 MB, una sola vez)' : 'Voz rápida activada'); }
   else if (a === 'fotos') {
     $('sheet').close();
     const list = items.filter(p => !p.foto && !p.fotoUrl && !p.noAuto); let n = 0;
@@ -631,5 +719,5 @@ paintInst();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 load();
-window.__parse = parse; window.__transcribe = transcribe; window.__promptFor = promptFor; window.__parsePrice = parsePrice; window.__search = searchImages;
+window.__parse = parse; window.__transcribe = transcribe; window.__promptFor = promptFor; window.__parsePrice = parsePrice; window.__setModel = setModel; window.__corregir = t => corregir(t).text; window.__sug = t => sugerencias(corregir(t)); window.__search = searchImages;
 }
