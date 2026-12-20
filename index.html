@@ -69,9 +69,10 @@ dialog::backdrop{background:rgba(10,14,22,.55)}
 .db{padding:14px 18px 18px;display:grid;gap:14px}
 .voice{display:grid;gap:10px;background:var(--panel);border-radius:14px;padding:14px}
 .voice p{margin:0;font-size:14px;color:var(--soft)}
-.vrow{display:flex;gap:10px}
+.vrow{display:flex;flex-direction:column;gap:10px}
 .vrow textarea{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:17px;resize:vertical;min-height:52px;background:var(--card)}
-.mic{width:56px;height:56px;flex:none;border-radius:50%;border:0;background:var(--blue);color:#fff;display:grid;place-items:center}
+.mic{order:-1;width:100%;min-height:56px;border-radius:14px;border:0;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;gap:10px;font-weight:700;font-size:17px}
+.mic.wait{opacity:.8}
 .vstate{margin:0;font-size:14px;color:var(--blue)}.vstate:empty{display:none}.vstate.bad{color:var(--red)}
 .mic svg{width:24px;height:24px}
 .f{display:grid;gap:4px}
@@ -153,10 +154,10 @@ dialog::backdrop{background:rgba(10,14,22,.55)}
     <div class="dh"><h2 id="eTitle">Agregar producto</h2><button class="x" type="button" data-close aria-label="Cerrar">×</button></div>
     <div class="db">
       <div class="voice" id="voiceBox">
-        <p id="vHelp">Toca el micrófono y di, por ejemplo: <em>“Aceite Primor 900 ml, 12 soles con 50”</em>. También puedes escribirlo.</p>
+        <p id="vHelp">Di, por ejemplo: <em>“Aceite Primor 900 ml, 12 soles con 50”</em>. También puedes escribirlo.</p>
         <div class="vrow">
           <textarea id="said" rows="2" placeholder="Nombre y precio…" aria-label="Nombre y precio dicho o escrito"></textarea>
-          <button class="mic" id="mic" type="button" aria-label="Dictar nombre y precio" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+          <button class="mic" id="mic" type="button" aria-label="Dictar nombre y precio" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span id="micTxt">Toca para hablar</span></button>
         </div>
         <p class="vstate" id="vState" aria-live="polite"></p>
       </div>

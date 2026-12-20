@@ -318,24 +318,22 @@ function vSay(msg, bad) {
 }
 function stopDict() { if (rec) { try { rec.stop(); } catch {} } }
 async function micReady() {
-  // Si el navegador aún no pidió permiso del micrófono, lo pide aquí (así aparece la ventanita de permiso).
-  try {
-    const st = navigator.permissions && (await navigator.permissions.query({name: 'microphone'})).state;
-    if (st === 'denied') return 'denied';
-    if (st === 'granted') return 'ok';
-  } catch {}
+  // Se pide el micrófono en cada toque: si Chrome aún no tiene tu respuesta, muestra el aviso "¿Permitir micrófono?".
   if (!navigator.mediaDevices?.getUserMedia) return 'ok';
   try { const m = await navigator.mediaDevices.getUserMedia({audio: true}); m.getTracks().forEach(t => t.stop()); await new Promise(r => setTimeout(r, 350)); return 'ok'; }
-  catch (e) { return e && e.name === 'NotAllowedError' ? 'denied' : (e && e.name === 'NotFoundError' ? 'nomic' : 'ok'); }
+  catch (e) { return e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? 'denied' : (e && e.name === 'NotFoundError' ? 'nomic' : 'ok'); }
 }
 const DENIED = 'El micrófono está bloqueado para esta app. Ábrelo en Chrome: toca el candado (o ⋮ → Información del sitio) → Permisos → Micrófono → Permitir. También revisa en Ajustes del celular → Aplicaciones → Chrome → Permisos → Micrófono. Mientras tanto puedes escribir o usar el micrófono del teclado.';
+let preparing = false;
 async function startDict(target) {
   if (!SR) return;
+  if (preparing) return; // ya está preparando el micrófono: no arrancar dos veces
   if (rec) { const was = dTarget; stopDict(); if (was === target) return; }
-  dTarget = target; paintMic();
+  dTarget = target; preparing = true; paintMic();
   vSay('Preparando el micrófono…');
   const ok = await micReady();
-  if (dTarget !== target) return;
+  preparing = false;
+  if (dTarget !== target) { paintMic(); return; }
   if (ok !== 'ok') { vSay(ok === 'denied' ? DENIED : 'No encuentro un micrófono en este equipo.', true); dTarget = null; paintMic(); return; }
   listen(target);
 }
@@ -345,7 +343,7 @@ function listen(target) {
   const r = rec = new SR();
   if (LANGS[langI]) r.lang = LANGS[langI];
   r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
-  r.onstart = r.onaudiostart = () => { if (!started) { started = true; clearTimeout(watch); vSay('Escuchando… di el nombre y el precio. Toca el micrófono otra vez al terminar.'); } };
+  r.onstart = r.onaudiostart = () => { if (!started) { started = true; clearTimeout(watch); vSay('Habla ahora: nombre y precio.'); paintMic(); } };
   r.onresult = ev => {
     let txt = ''; for (const res of ev.results) txt += res[0].transcript + ' ';
     if (txt.trim()) heard = true;
@@ -371,10 +369,16 @@ function listen(target) {
     else if (target === 'add' && !$('vState').classList.contains('bad')) vSay($('fPrice').value ? 'Listo. Revisa el nombre y el precio y guarda.' : 'Listo. No escuché el precio: escríbelo en Precio.');
   };
   try { r.start(); } catch (err) { rec = null; dTarget = null; paintMic(); vSay('El dictado no pudo empezar: ' + (err.message || err), true); return; }
+  paintMic();
   clearTimeout(watch);
   watch = setTimeout(() => { if (rec === r && !started) { try { r.abort(); } catch {} } }, 6000);
 }
-function paintMic() { $('mic').classList.toggle('on', dTarget === 'add'); $('qMic').classList.toggle('on', dTarget === 'q'); }
+function paintMic() {
+  const on = dTarget === 'add', wait = on && (preparing || (rec && !started));
+  $('mic').classList.toggle('on', on && !wait); $('mic').classList.toggle('wait', wait);
+  $('micTxt').textContent = wait ? 'Preparando el micrófono…' : on ? 'Escuchando… toca para terminar' : 'Toca para hablar';
+  $('qMic').classList.toggle('on', dTarget === 'q');
+}
 $('mic').onclick = () => startDict('add');
 $('qMic').onclick = () => startDict('q');
 $('edit').addEventListener('close', () => { if (dTarget === 'add') stopDict(); searchGen++; clearTimeout(searchT); });
