@@ -1,0 +1,16 @@
+{
+  "name": "Catálogo de productos",
+  "short_name": "Catálogo",
+  "description": "Anota productos diciendo o escribiendo su nombre y precio, con foto, y búscalos al instante.",
+  "lang": "es-PE",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b4f8a",
+  "theme_color": "#0b4f8a",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
