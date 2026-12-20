@@ -221,7 +221,7 @@ function openEdit(p, back) {
   setThumb(src, p?.fotoDe ? 'Imagen: ' + p.fotoDe : (src ? 'Tu foto' : (p ? 'Sin foto' : 'Al escribir el nombre busco una imagen en internet.')));
   paintAlts(); $('gLink').hidden = true;
   $('edit').showModal();
-  if (!p && SR) startDict('add'); else if (!p) $('said').focus();
+  if (!p && engine) startDict('add'); else if (!p) $('said').focus();
 }
 function setThumb(src, note) {
   $('thumb').innerHTML = src ? `<img src="${esc(src)}" alt="Imagen del producto">` : 'Sin foto';
@@ -276,7 +276,7 @@ $('edit').addEventListener('paste', async e => {
 });
 $('form').onsubmit = async e => {
   e.preventDefault();
-  stopDict();
+  stopDict(true);
   if ($('said').value.trim() && !$('fName').value.trim()) fillFromSaid();
   const name = $('fName').value.trim();
   if (!name) { $('eMsg').textContent = 'Falta el nombre del producto.'; $('fName').focus(); return; }
@@ -305,83 +305,180 @@ $('form').onsubmit = async e => {
   finally { $('saveBtn').disabled = false; $('saveBtn').textContent = 'Guardar producto'; }
 };
 
-/* ================= Dictado (reconocimiento de voz del navegador) ================= */
+/* ================= Dictado ================= */
+// Dos motores: el dictado del navegador (Chrome, Edge, Samsung) y Whisper dentro de la app
+// (voz-worker.js) para navegadores como Opera, que tienen la función pero no la hacen funcionar.
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const isOpera = /OPR\/|OPT\/|OPX\/|Opera|OPiOS|OPRGX/i.test(navigator.userAgent);
+const canRec = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder && window.Worker);
+let engine = ls.get('catalogo.voz');
+if (engine === 'nativo' && !SR) engine = null;
+if (engine === 'whisper' && !canRec) engine = null;
+if (!engine) engine = SR && !isOpera ? 'nativo' : (canRec ? 'whisper' : '');
 const LANGS = ['es-PE', 'es-419', 'es-US', 'es-ES', 'es-MX', ''];
-let rec = null, dTarget = null, dBase = '', langI = Number(ls.get('catalogo.lang') || 0) || 0, heard = false, started = false, watch = 0;
-if (SR) { $('mic').hidden = false; $('qMic').hidden = false; }
+let rec = null, dTarget = null, dBase = '', phase = '', langI = Number(ls.get('catalogo.lang') || 0) || 0, heard = false, started = false, watch = 0;
+if (engine) { $('mic').hidden = false; $('qMic').hidden = false; }
 else $('vHelp').textContent = 'Escribe el nombre y el precio, por ejemplo: “Aceite Primor 900 ml 12.50”. También puedes usar el micrófono de tu teclado.';
+
 // los mensajes del dictado salen dentro de la ventana (un aviso suelto quedaría detrás de ella)
 function vSay(msg, bad) {
   if (dTarget === 'q' || !$('edit').open) { if (msg && bad) toast(msg); return; }
   $('vState').textContent = msg || ''; $('vState').classList.toggle('bad', !!bad);
 }
-function stopDict() { if (rec) { try { rec.stop(); } catch {} } }
-async function micReady() {
-  // Se pide el micrófono en cada toque: si Chrome aún no tiene tu respuesta, muestra el aviso "¿Permitir micrófono?".
-  if (!navigator.mediaDevices?.getUserMedia) return 'ok';
-  try { const m = await navigator.mediaDevices.getUserMedia({audio: true}); m.getTracks().forEach(t => t.stop()); await new Promise(r => setTimeout(r, 350)); return 'ok'; }
-  catch (e) { return e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? 'denied' : (e && e.name === 'NotFoundError' ? 'nomic' : 'ok'); }
+function paintMic() {
+  const add = dTarget === 'add';
+  $('mic').classList.toggle('on', add && phase === 'listen');
+  $('mic').classList.toggle('wait', add && (phase === 'prep' || phase === 'think'));
+  $('micTxt').textContent = !add ? 'Toca para hablar' : phase === 'prep' ? 'Preparando el micrófono…' : phase === 'think' ? 'Entendiendo lo que dijiste…' : phase === 'listen' ? 'Escuchando… toca para terminar' : 'Toca para hablar';
+  $('qMic').classList.toggle('on', dTarget === 'q' && phase === 'listen');
 }
-const DENIED = 'El micrófono está bloqueado para esta app. Ábrelo en Chrome: toca el candado (o ⋮ → Información del sitio) → Permisos → Micrófono → Permitir. También revisa en Ajustes del celular → Aplicaciones → Chrome → Permisos → Micrófono. Mientras tanto puedes escribir o usar el micrófono del teclado.';
-let preparing = false;
+function endDict() { phase = ''; dTarget = null; rec = null; paintMic(); }
+function putText(target, txt) {
+  const v = (dBase + ' ' + txt).replace(/\s+/g, ' ').trim();
+  if (target === 'add') { $('said').value = v; fillFromSaid(); }
+  else { $('q').value = v; query = v; render(); }
+}
+function doneMsg() { return $('fPrice').value ? 'Listo. Revisa el nombre y el precio y guarda.' : 'Listo. No escuché el precio: escríbelo en Precio.'; }
+const DENIED = 'El micrófono está bloqueado para esta app. Toca el candado junto a la dirección (o el menú → Configuración del sitio) → Micrófono → Permitir. En el celular revisa también Ajustes → Aplicaciones → tu navegador → Permisos → Micrófono. Mientras tanto puedes escribir.';
+function micError(e) { return e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? DENIED : e && e.name === 'NotFoundError' ? 'No encuentro un micrófono en este equipo.' : 'No pude usar el micrófono: ' + (e && (e.message || e.name) || e); }
+
+let cancelRec = false;
+function stopDict(cancel) {
+  if (cancel) cancelRec = true;
+  if (rec) { try { rec.stop(); } catch {} }
+  if (recorder && recorder.state === 'recording') { try { recorder.stop(); } catch {} }
+}
 async function startDict(target) {
-  if (!SR) return;
-  if (preparing) return; // ya está preparando el micrófono: no arrancar dos veces
-  if (rec) { const was = dTarget; stopDict(); if (was === target) return; }
-  dTarget = target; preparing = true; paintMic();
-  vSay('Preparando el micrófono…');
-  const ok = await micReady();
-  preparing = false;
-  if (dTarget !== target) { paintMic(); return; }
-  if (ok !== 'ok') { vSay(ok === 'denied' ? DENIED : 'No encuentro un micrófono en este equipo.', true); dTarget = null; paintMic(); return; }
+  if (!engine) return;
+  if (phase === 'prep' || phase === 'think') return; // ya está trabajando: no arrancar dos veces
+  if (phase === 'listen') { stopDict(); return; }   // tocar mientras escucha = terminar
+  dTarget = target; dBase = target === 'add' ? $('said').value.trim() : ''; cancelRec = false;
+  if (target === 'q') $('q').value = '';
+  phase = 'prep'; paintMic(); vSay('Preparando el micrófono…');
+  if (engine === 'whisper') return startWhisper(target);
+  // Pide el micrófono en cada toque: si el navegador aún no tiene tu respuesta, muestra el aviso de permiso.
+  try { const m = await navigator.mediaDevices.getUserMedia({audio: true}); m.getTracks().forEach(t => t.stop()); await new Promise(r => setTimeout(r, 350)); }
+  catch (e) { if (e && e.name !== 'NotFoundError' || !e) { vSay(micError(e), true); endDict(); return; } }
+  if (dTarget !== target) return;
   listen(target);
 }
+function toWhisper(target, why) {
+  if (!canRec) { vSay('El dictado no funciona en este navegador. Escríbelo o usa el micrófono del teclado.', true); endDict(); return; }
+  engine = 'whisper'; ls.set('catalogo.voz', 'whisper');
+  vSay(why); startWhisper(target);
+}
+
+/* ----- motor 1: dictado del navegador ----- */
 function listen(target) {
-  dBase = target === 'add' ? $('said').value.trim() : '';
   heard = false; started = false;
   const r = rec = new SR();
   if (LANGS[langI]) r.lang = LANGS[langI];
   r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
-  r.onstart = r.onaudiostart = () => { if (!started) { started = true; clearTimeout(watch); vSay('Habla ahora: nombre y precio.'); paintMic(); } };
-  r.onresult = ev => {
-    let txt = ''; for (const res of ev.results) txt += res[0].transcript + ' ';
-    if (txt.trim()) heard = true;
-    const v = (dBase + ' ' + txt).replace(/\s+/g, ' ').trim();
-    if (target === 'add') { $('said').value = v; fillFromSaid(); vSay('Escuchando…'); }
-    else { $('q').value = v; query = v; render(); }
-  };
+  r.onstart = r.onaudiostart = () => { if (!started) { started = true; clearTimeout(watch); phase = 'listen'; paintMic(); vSay('Habla ahora: nombre y precio.'); } };
+  r.onresult = ev => { let txt = ''; for (const res of ev.results) txt += res[0].transcript + ' '; if (txt.trim()) heard = true; putText(target, txt); };
   r.onerror = ev => {
     const e = ev.error;
-    if (e === 'language-not-supported' && langI < LANGS.length - 1) { langI++; ls.set('catalogo.lang', String(langI)); r.onend = null; rec = null; listen(target); return; }
-    heard = true; // el mensaje de error ya explica lo que pasó
-    if (e === 'not-allowed' || e === 'service-not-allowed') vSay(DENIED, true);
-    else if (e === 'network') vSay('El dictado necesita internet. Revisa la conexión o escríbelo.', true);
-    else if (e === 'audio-capture') vSay('Otra app está usando el micrófono, o no hay micrófono. Ciérrala y vuelve a tocar el micrófono.', true);
-    else if (e === 'no-speech') vSay('No te escuché. Toca el micrófono y habla más cerca.', true);
-    else if (e !== 'aborted') vSay('El dictado falló (' + e + '). Puedes escribirlo o usar el micrófono del teclado.', true);
+    if (e === 'language-not-supported' && langI < LANGS.length - 1) { langI++; ls.set('catalogo.lang', String(langI)); r.onend = null; listen(target); return; }
+    if (e === 'network' || e === 'service-not-allowed' || e === 'language-not-supported') { r.onend = null; clearTimeout(watch); toWhisper(target, 'El dictado del navegador no responde; uso el reconocimiento de la app.'); return; }
+    heard = true;
+    if (e === 'not-allowed') vSay(DENIED, true);
+    else if (e === 'audio-capture') vSay('Otra app está usando el micrófono. Ciérrala y vuelve a tocar el botón.', true);
+    else if (e === 'no-speech') vSay('No te escuché. Toca el botón y habla más cerca.', true);
+    else if (e !== 'aborted') vSay('El dictado falló (' + e + '). Puedes escribirlo.', true);
   };
   r.onend = () => {
     clearTimeout(watch);
-    if (rec === r) { rec = null; dTarget = null; }
-    paintMic();
-    if (!heard) vSay(started ? 'No te escuché. Toca el micrófono y habla más cerca.' : 'El dictado no arrancó en este navegador. Usa Chrome, o el micrófono del teclado.', true);
-    else if (target === 'add' && !$('vState').classList.contains('bad')) vSay($('fPrice').value ? 'Listo. Revisa el nombre y el precio y guarda.' : 'Listo. No escuché el precio: escríbelo en Precio.');
+    if (rec !== r) return;
+    if (!heard) vSay('No te escuché. Toca el botón y habla más cerca.', true);
+    else if (target === 'add' && !$('vState').classList.contains('bad')) vSay(doneMsg());
+    endDict();
   };
-  try { r.start(); } catch (err) { rec = null; dTarget = null; paintMic(); vSay('El dictado no pudo empezar: ' + (err.message || err), true); return; }
-  paintMic();
+  try { r.start(); } catch { toWhisper(target, 'Uso el reconocimiento de voz de la app.'); return; }
   clearTimeout(watch);
-  watch = setTimeout(() => { if (rec === r && !started) { try { r.abort(); } catch {} } }, 6000);
+  // si en 5 s no arrancó, este navegador no tiene dictado de verdad: se pasa a Whisper
+  watch = setTimeout(() => { if (rec === r && !started) { r.onend = null; r.onerror = null; try { r.abort(); } catch {} rec = null; toWhisper(target, 'Este navegador no tiene dictado propio; uso el reconocimiento de la app.'); } }, 5000);
 }
-function paintMic() {
-  const on = dTarget === 'add', wait = on && (preparing || (rec && !started));
-  $('mic').classList.toggle('on', on && !wait); $('mic').classList.toggle('wait', wait);
-  $('micTxt').textContent = wait ? 'Preparando el micrófono…' : on ? 'Escuchando… toca para terminar' : 'Toca para hablar';
-  $('qMic').classList.toggle('on', dTarget === 'q');
+
+/* ----- motor 2: Whisper dentro de la app ----- */
+let worker = null, wReady = null, wJobs = new Map(), wId = 0, dl = {}, dlOn = false;
+function whisper() {
+  if (!worker) {
+    worker = new Worker('voz-worker.js', {type: 'module'});
+    wReady = new Promise((res, rej) => {
+      worker.onmessage = e => {
+        const m = e.data;
+        if (m.t === 'progress') { if (m.total) { dl[m.file] = [m.loaded || 0, m.total]; if (!m.done) dlOn = true; } showDl(); }
+        else if (m.t === 'ready') { dlOn = false; res(); }
+        else if (m.t === 'text' || m.t === 'error') { const j = wJobs.get(m.id); if (j) { wJobs.delete(m.id); m.t === 'text' ? j.res(m.text) : j.rej(new Error(m.msg)); } else if (m.t === 'error') rej(new Error(m.msg)); }
+      };
+      worker.onerror = e => { rej(new Error(e.message || 'no se pudo cargar')); };
+    });
+    wReady.catch(() => { worker && worker.terminate(); worker = null; dl = {}; dlOn = false; });
+    worker.postMessage({t: 'load'});
+  }
+  return wReady;
 }
+function showDl() {
+  if (!dlOn || !phase) return;
+  const v = Object.values(dl), got = v.reduce((a, x) => a + x[0], 0), tot = v.reduce((a, x) => a + x[1], 0);
+  if (!tot) return;
+  const pct = Math.min(100, Math.round(got / tot * 100));
+  const msg = `Descargando el reconocimiento de voz (solo la primera vez): ${pct} % de ${Math.round(tot / 1e6)} MB`;
+  vSay(phase === 'listen' ? 'Habla ahora: nombre y precio. ' + msg : msg);
+}
+const transcribe = audio => whisper().then(() => new Promise((res, rej) => { const id = ++wId; wJobs.set(id, {res, rej}); worker.postMessage({t: 'run', id, audio}, [audio.buffer]); }));
+
+let recorder = null, stream = null, meter = 0, meterAc = null, chunks = [];
+async function startWhisper(target) {
+  phase = 'prep'; paintMic();
+  whisper().catch(() => {}); // empieza a cargar (o descargar) el modelo mientras hablas
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}}); }
+  catch (e) { vSay(micError(e), true); endDict(); return; }
+  if (dTarget !== target) { stream.getTracks().forEach(t => t.stop()); return; }
+  chunks = [];
+  try { recorder = new MediaRecorder(stream); } catch (e) { stream.getTracks().forEach(t => t.stop()); vSay('No pude grabar audio en este navegador.', true); endDict(); return; }
+  recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => finishWhisper(target);
+  recorder.start();
+  phase = 'listen'; paintMic();
+  vSay('Habla ahora: nombre y precio. Toca el botón al terminar.'); showDl();
+  // termina solo tras ~2 s de silencio después de hablar (o a los 25 s)
+  try {
+    meterAc = new AudioContext(); const an = meterAc.createAnalyser(); an.fftSize = 1024;
+    meterAc.createMediaStreamSource(stream).connect(an);
+    const buf = new Float32Array(an.fftSize), t0 = Date.now(); let spoke = false, quiet = 0;
+    meter = setInterval(() => {
+      an.getFloatTimeDomainData(buf); let s = 0; for (const x of buf) s += x * x;
+      if (Math.sqrt(s / buf.length) > 0.025) { spoke = true; quiet = 0; } else quiet += 100;
+      if ((spoke && quiet > 2000) || Date.now() - t0 > 25000 || (!spoke && Date.now() - t0 > 10000)) stopDict();
+    }, 100);
+  } catch {}
+}
+async function finishWhisper(target) {
+  clearInterval(meter); stream && stream.getTracks().forEach(t => t.stop()); try { meterAc && meterAc.close(); } catch {}
+  if (cancelRec || dTarget !== target) { endDict(); return; }
+  phase = 'think'; paintMic(); vSay('Entendiendo lo que dijiste…'); showDl();
+  try {
+    const blob = new Blob(chunks, {type: recorder.mimeType || 'audio/webm'});
+    const ac = new AudioContext({sampleRate: 16000});
+    const ab = await ac.decodeAudioData(await blob.arrayBuffer()); ac.close();
+    const audio = new Float32Array(ab.getChannelData(0));
+    let peak = 0; for (let i = 0; i < audio.length; i += 4) peak = Math.max(peak, Math.abs(audio[i]));
+    if (audio.length < 8000 || peak < 0.02) { vSay('No te escuché. Toca el botón y habla más cerca.', true); endDict(); return; }
+    let text = await transcribe(audio);
+    if (cancelRec) { endDict(); return; }
+    // Whisper a veces "inventa" frases de cierre cuando no hay voz clara
+    if (/^[¡!¿\s]*(gracias( por ver)?|suscr[ií]bete|subt[ií]tulos|amara\.org|\[.*\]|\(.*\))[.!\s]*$/i.test(text)) text = '';
+    text = text.replace(/[.。]+$/, '');
+    if (!text) vSay('No te escuché bien. Toca el botón y vuelve a decirlo.', true);
+    else { putText(target, text); if (target === 'add') vSay(doneMsg()); }
+  } catch (e) { vSay('No pude entender el audio: ' + (e.message || e) + '. Revisa tu internet (la primera vez descarga el reconocimiento) o escríbelo.', true); }
+  endDict();
+}
+
 $('mic').onclick = () => startDict('add');
 $('qMic').onclick = () => startDict('q');
-$('edit').addEventListener('close', () => { if (dTarget === 'add') stopDict(); searchGen++; clearTimeout(searchT); });
+$('edit').addEventListener('close', () => { if (dTarget === 'add') stopDict(true); searchGen++; clearTimeout(searchT); });
 
 /* ================= Avisos y hojas ================= */
 let tt;
@@ -424,6 +521,7 @@ $('menuBtn').onclick = () => {
     <p class="meta" style="margin:0">Tus productos y fotos se guardan solo en este dispositivo. Guarda una copia de vez en cuando (por ejemplo en Drive o WhatsApp) para no perderlos si cambias de celular.</p>
     <button class="btn" type="button" data-act="export">Guardar copia de seguridad</button>
     <button class="btn" type="button" data-act="import">Restaurar una copia</button>
+    ${SR && canRec ? `<button class="btn" type="button" data-act="voz">Voz: ${engine === 'whisper' ? 'reconocimiento de la app' : 'dictado del navegador'} (cambiar)</button>` : ''}
     ${sin ? `<button class="btn" type="button" data-act="fotos">Buscar imágenes para ${sin} producto${sin === 1 ? '' : 's'} sin foto</button>` : ''}
     <p class="meta" style="margin:0">Imágenes automáticas: Open Food Facts, Wikipedia y Wikimedia Commons.</p>`);
 };
@@ -492,5 +590,5 @@ paintInst();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 load();
-window.__parse = parse; window.__search = searchImages;
+window.__parse = parse; window.__transcribe = transcribe; window.__search = searchImages;
 }
