@@ -45,8 +45,8 @@ h1{font-size:clamp(30px,5vw,44px);line-height:1.05;margin:0;font-weight:700}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:16px;padding:12px 0 60px}
 .card{display:flex;flex-direction:column;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;padding:0;transition:transform .12s,box-shadow .12s}
 .card:hover{transform:translateY(-2px);box-shadow:0 8px 22px rgba(16,19,26,.12)}
-.ph{aspect-ratio:4/3;background:#fff;display:grid;place-items:center;overflow:hidden;border-bottom:1px solid var(--line)}
-.ph img{width:100%;height:100%;object-fit:contain;display:block}
+.ph{position:relative;aspect-ratio:1/1;background:#fff;display:grid;place-items:center;overflow:hidden;border-bottom:1px solid var(--line)}
+.ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;padding:6px}
 .ph b{font-size:38px;color:var(--blue);opacity:.55;font-weight:700}
 .ph.none{background:var(--panel)}
 .cb{padding:12px 14px 14px;display:grid;gap:4px}
@@ -78,7 +78,7 @@ button.tag:hover{border-color:var(--blue)}
 .brand{font-size:14px;color:var(--soft);font-weight:600}
 .big-b{font-size:17px}
 .seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.seg button{flex:1;border:0;background:none;min-height:42px;font-weight:600}
+.seg button{flex:1;border:0;background:none;min-height:42px;font-weight:600;font-size:14px;padding:0 4px}
 .seg button[aria-selected=true]{background:var(--blue);color:#fff}
 .etadd{display:flex;flex-wrap:wrap;gap:8px}.etadd input{flex:1 1 150px}
 .etadd input,.etq{border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-height:44px;background:var(--card)}
@@ -90,9 +90,14 @@ button.tag:hover{border-color:var(--blue)}
 .money input{border:0!important;flex:1;font-weight:700;color:var(--red);font-size:18px;outline:none}
 .money:focus-within{outline:3px solid var(--blue)}
 .img{display:grid;gap:10px}
-.irow{display:flex;gap:12px;align-items:center}
-.thumb{width:96px;height:96px;border-radius:12px;background:#fff;border:1px solid var(--line);overflow:hidden;flex:none;display:grid;place-items:center;color:var(--soft);font-size:12px;text-align:center;padding:4px}
-.thumb img{width:100%;height:100%;object-fit:contain}
+.pre{position:relative;aspect-ratio:4/3;max-height:42vh;width:100%;border-radius:14px;background:#fff;border:1px solid var(--line);overflow:hidden;display:grid;place-items:center;color:#8a8f9c;font-size:15px;text-align:center;padding:12px}
+.pre img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:8px}
+.qty{display:flex;border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
+.qty:focus-within{outline:3px solid var(--blue)}
+.qty input{border:0!important;flex:1;outline:none;min-width:0}
+.qty select{border:0;border-left:1px solid var(--line);background:var(--panel);padding:0 8px;font-size:15px;max-width:48%}
+.chip.sm{min-height:34px;font-size:14px;padding:0 12px}
+#subchips{padding-top:0}
 .ibtns{display:flex;flex-wrap:wrap;gap:8px}
 .isrc{font-size:13px;color:var(--soft);margin:0}
 .alts{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
@@ -106,8 +111,8 @@ button.tag:hover{border-color:var(--blue)}
 .act{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
 .hint{font-size:14px;color:var(--red);margin:0}
 .hint:empty{display:none}
-.det .big{aspect-ratio:4/3;background:#fff;display:grid;place-items:center;overflow:hidden;border-radius:18px 18px 0 0}
-.det .big img{width:100%;height:100%;object-fit:contain}
+.det .big{position:relative;aspect-ratio:4/3;max-height:50vh;width:100%;background:#fff;display:grid;place-items:center;overflow:hidden;border-radius:18px 18px 0 0}
+.det .big img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:10px}
 .det .big b{font-size:72px;color:var(--blue);opacity:.5}
 .det .big.none{background:var(--panel)}
 .det h2{font-size:28px;line-height:1.1;margin:0;overflow-wrap:anywhere}
@@ -152,6 +157,7 @@ button.tag:hover{border-color:var(--blue)}
     </select>
   </div>
   <div class="chips" id="chips"></div>
+  <div class="chips" id="subchips" hidden></div>
   <div class="grid" id="grid"></div>
 </main>
 
@@ -159,28 +165,26 @@ button.tag:hover{border-color:var(--blue)}
   <form id="form">
     <div class="dh"><h2 id="eTitle">Agregar producto</h2><button class="x" type="button" data-close aria-label="Cerrar">×</button></div>
     <div class="db">
+      <div class="img">
+        <div class="pre" id="thumb">Sin foto</div>
+        <p class="isrc" id="isrc"></p>
+        <div class="alts" id="alts" hidden></div>
+        <div class="ibtns">
+          <label class="btn sm">Poner mi foto<input id="fImg" type="file" accept="image/*" hidden></label>
+          <button class="btn sm" type="button" id="webBtn">Buscar en supermercados</button>
+          <button class="btn sm" type="button" id="noImg" hidden>Quitar</button>
+        </div>
+        <p class="isrc" id="tiendas" hidden>¿No es la correcta? Búscala en <a id="tWong" target="_blank" rel="noopener">Wong</a>, <a id="tMetro" target="_blank" rel="noopener">Metro</a> o <a id="tPlaza" target="_blank" rel="noopener">Plaza Vea</a>, guarda la imagen y ponla con “Poner mi foto” (o cópiala y pégala aquí).</p>
+      </div>
       <div class="f"><label for="fProd">Producto</label><input id="fProd" placeholder="Ej. Aceite vegetal" autocomplete="off" enterkeyhint="next"><div class="tags" id="fProdS" hidden></div></div>
       <div class="f"><label for="fMarca">Marca</label><input id="fMarca" placeholder="Ej. Primor" autocomplete="off" enterkeyhint="next"><div class="tags" id="fMarcaS" hidden></div></div>
       <div class="f"><label for="fCat">Categoría</label><input id="fCat" placeholder="Ej. Abarrotes" autocomplete="off" enterkeyhint="next"><div class="tags" id="fCatS" hidden></div></div>
+      <div class="f"><label for="fSub">Subcategoría</label><input id="fSub" placeholder="Ej. Aceites" autocomplete="off" enterkeyhint="next"><div class="tags" id="fSubS" hidden></div></div>
       <div class="two">
+        <div class="f"><label for="fCant">Cantidad</label><div class="qty"><input id="fCant" inputmode="decimal" placeholder="Ej. 900" autocomplete="off"><select id="fUni" aria-label="Unidad"><option value="ml">ml</option><option value="L">L (litros)</option><option value="g">g (gramos)</option><option value="kg">kg</option><option value="unid">unidades</option><option value="m">m (metros)</option><option value="cm">cm</option><option value="oz">oz</option><option value="gal">galones</option></select></div></div>
         <div class="f"><label for="fPrice">Precio</label><div class="money"><span aria-hidden="true">S/</span><input id="fPrice" inputmode="decimal" placeholder="0.00" autocomplete="off"></div></div>
-        <label class="f"><span>Detalle (opcional)</span><input id="fDesc" placeholder="Ej. 900 ml, caja x 12" autocomplete="off"></label>
       </div>
-      <div class="img">
-        <div class="irow">
-          <div class="thumb" id="thumb">Sin foto</div>
-          <div style="display:grid;gap:8px">
-            <p class="isrc" id="isrc"></p>
-            <div class="ibtns">
-              <label class="btn sm">Poner mi foto<input id="fImg" type="file" accept="image/*" hidden></label>
-              <button class="btn sm" type="button" id="webBtn">Buscar en supermercados</button>
-              <button class="btn sm" type="button" id="noImg" hidden>Quitar</button>
-            </div>
-          </div>
-        </div>
-        <div class="alts" id="alts" hidden></div>
-        <p class="isrc" id="tiendas" hidden>¿No es la correcta? Búscala en <a id="tWong" target="_blank" rel="noopener">Wong</a>, <a id="tMetro" target="_blank" rel="noopener">Metro</a> o <a id="tPlaza" target="_blank" rel="noopener">Plaza Vea</a>, guarda la imagen y ponla con “Poner mi foto” (o cópiala y pégala aquí).</p>
-      </div>
+      <label class="f"><span>Detalle (opcional)</span><input id="fDesc" placeholder="Ej. caja x 12, sabor fresa, proveedor" autocomplete="off"></label>
       <p class="hint" id="eMsg"></p>
       <div class="act"><button class="btn" type="button" data-close>Cancelar</button><button class="btn pri" id="saveBtn" type="submit">Guardar producto</button></div>
     </div>

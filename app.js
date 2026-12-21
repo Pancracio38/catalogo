@@ -7,7 +7,7 @@ const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toStri
 const fmt = n => n == null || n === '' || isNaN(n) ? 'Sin precio' : 'S/ ' + Number(n).toLocaleString('es-PE', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const ls = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }};
 
-let items = [], query = '', cat = '', sort = ls.get('catalogo.sort') || 'az', current = null;
+let items = [], query = '', cat = '', sub = '', sort = ls.get('catalogo.sort') || 'az', current = null;
 $('sort').value = sort;
 
 /* ================= Base de datos (IndexedDB, en el propio celular) ================= */
@@ -92,16 +92,20 @@ function partePV(marca) {
   if (!indice.partes.has(l)) indice.partes.set(l, fetch(`imagenes/pv-${l}.json`).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(aFilas).catch(e => { indice.partes.delete(l); throw e; }));
   return indice.partes.get(l);
 }
+const UNI = {ml: ['ml', 'mililitros'], L: ['l', 'lt', 'lts', 'litro', 'litros'], g: ['g', 'gr', 'grs', 'gramos'], kg: ['kg', 'kilo', 'kilos'], unid: ['un', 'und', 'unid', 'unidades', 'u'], m: ['m', 'mt', 'mts', 'metros'], cm: ['cm'], oz: ['oz'], gal: ['gal', 'galon']};
 const fotoUrl = (f, size) => `https://${indice.img[f.i[0]]}/arquivos/ids/${f.i.slice(1)}-${size}-${size}/p.jpg`;
 const STOP = new Set('de del la las el los con sin para por en y x a al su sus tipo pack paquete bolsa caja botella lata frasco unidad unidades und'.split(' '));
 const palabras = s => norm(s).split(/[^a-z0-9ñ]+/).filter(w => w && !STOP.has(w));
 const raiz = w => w.length > 5 ? w.slice(0, w.length - (/(es|s)$/.test(w) ? (w.endsWith('es') ? 2 : 1) : 0)) : w.replace(/s$/, '');
 // busca en el índice: producto + marca (+ detalle como "900 ml" para afinar)
-async function buscarFotos(prod, marca, detalle) {
+async function buscarFotos(prod, marca, detalle, cant, unidad) {
   await cargarIndice();
   const pw = palabras(prod).map(raiz), mn = norm(marca).trim(), mw = palabras(marca), dw = palabras(detalle || '').filter(w => /\d/.test(w) || w.length > 3).map(raiz);
   if (!pw.length && !mw.length) return [];
   const tiene = (f, w) => f.w.some(x => x.startsWith(w));
+  // cantidad: "900 ml" coincide con "900ml" o "900 ml" en el nombre de la tienda
+  const n = cant ? String(Number(cant)) : '', al = UNI[unidad] || [];
+  const tieneCant = f => n && f.w.some((x, i) => al.some(a => x === n + a || (x === n && f.w[i + 1] === a)));
   const out = [];
   let filas = indice.filas;
   if (mn) filas = filas.concat(await partePV(marca).catch(() => []));
@@ -110,7 +114,7 @@ async function buscarFotos(prod, marca, detalle) {
     if (pw.length && (pHit === 0 || !tiene(f, pw[0]) && pHit < Math.ceil(pw.length / 2))) continue;
     let mHit = 0;
     if (mn) { mHit = f.bn === mn ? 2 : mw.length && mw.every(w => tiene(f, w) || f.bn.includes(w)) ? 1 : 0; if (!mHit) continue; }
-    const s = pHit * 3 + (pHit === pw.length ? 2 : 0) + mHit * 2 + dw.filter(w => tiene(f, w)).length - f.w.length * 0.05 + (pw[0] && f.w.slice(0, 2).some(x => x.startsWith(pw[0])) ? 2 : 0) + pw.filter(w => f.w.some(x => x === w || x === w + 's' || x === w + 'es')).length;
+    const s = pHit * 3 + (pHit === pw.length ? 2 : 0) + mHit * 2 + dw.filter(w => tiene(f, w)).length + (tieneCant(f) ? 4 : 0) - f.w.length * 0.05 + (pw[0] && f.w.slice(0, 2).some(x => x.startsWith(pw[0])) ? 2 : 0) + pw.filter(w => f.w.some(x => x === w || x === w + 's' || x === w + 'es')).length;
     out.push({f, s});
   }
   out.sort((a, b) => b.s - a.s);
@@ -128,7 +132,7 @@ function marcasDe(prod) {
 async function autoPhoto(p) {
   if (p.foto || p.fotoUrl || p.noAuto || !navigator.onLine) return false;
   try {
-    const c = (await buscarFotos(p.prod || p.name, p.marca || '', p.desc))[0]; if (!c) return false;
+    const c = (await buscarFotos(p.prod || p.name, p.marca || '', p.desc, p.cant, p.unidad))[0]; if (!c) return false;
     const fresh = items.find(x => x.id === p.id); if (!fresh || fresh.foto || fresh.fotoUrl || fresh.noAuto) return false;
     let blob = null; try { blob = await fetchImage(c.src); } catch {}
     await put({...fresh, ...(blob ? {foto: blob} : {fotoUrl: c.src}), fotoDe: c.from});
@@ -137,39 +141,61 @@ async function autoPhoto(p) {
 }
 
 /* ================= Etiquetas ================= */
-// Tipos: prod (producto), marca, cat (categoría). Vienen de etiquetas.js + las tuyas + lo que ya usaste.
+// Tipos: prod (producto), marca, cat (categoría), sub (subcategoría). Vienen de etiquetas.js + las tuyas + lo que ya usaste.
 const E0 = window.ETIQUETAS || {productos: {}, marcas: [], categorias: []};
-const PROD_CAT = new Map(); // producto -> categoría
-for (const [c, list] of Object.entries(E0.productos)) for (const t of list) if (!PROD_CAT.has(norm(t))) PROD_CAT.set(norm(t), c);
+const PROD_CAT = new Map(); // producto -> {cat, sub}
+const SUBS = new Map();     // categoría -> [subcategorías]
+const SUB_CAT = new Map();  // subcategoría -> categoría
+for (const [c, subs] of Object.entries(E0.productos)) {
+  SUBS.set(norm(c), Object.keys(subs));
+  for (const [s, list] of Object.entries(subs)) {
+    if (!SUB_CAT.has(norm(s))) SUB_CAT.set(norm(s), c);
+    for (const t of list) if (!PROD_CAT.has(norm(t))) PROD_CAT.set(norm(t), {cat: c, sub: s});
+  }
+}
 let mias = (() => { try { return JSON.parse(ls.get('catalogo.etiquetas')) || {}; } catch { return {}; } })();
-for (const k of ['prod', 'marca', 'cat', 'ocultas']) if (!mias[k]) mias[k] = k === 'ocultas' ? {prod: [], marca: [], cat: []} : [];
+for (const k of ['prod', 'marca', 'cat', 'sub']) if (!mias[k]) mias[k] = [];
+if (!mias.ocultas) mias.ocultas = {};
+for (const k of ['prod', 'marca', 'cat', 'sub']) if (!mias.ocultas[k]) mias.ocultas[k] = [];
 const guardarMias = () => ls.set('catalogo.etiquetas', JSON.stringify(mias));
-const NOMBRE = {prod: 'producto', marca: 'marca', cat: 'categoría'};
-function etiquetas(tipo) {
-  const map = new Map(), oc = new Set(mias.ocultas[tipo].map(norm));
+const NOMBRE = {prod: 'producto', marca: 'marca', cat: 'categoría', sub: 'subcategoría'};
+const txt = x => typeof x === 'string' ? x : x.t;
+// en: para subcategorías, la categoría elegida (muestra solo las suyas)
+function etiquetas(tipo, en) {
+  const map = new Map(), oc = new Set(mias.ocultas[tipo].map(norm)), enK = norm(en || '');
   const add = (t, src) => { t = String(t || '').trim(); const k = norm(t); if (t && !oc.has(k) && !map.has(k)) map.set(k, {t, src, n: 0}); };
-  const base = tipo === 'prod' ? Object.values(E0.productos).flat() : tipo === 'marca' ? E0.marcas : E0.categorias;
-  mias[tipo].forEach(t => add(typeof t === 'string' ? t : t.t, 'mia'));
+  let base;
+  if (tipo === 'prod') base = Object.values(E0.productos).flatMap(s => Object.values(s).flat());
+  else if (tipo === 'marca') base = E0.marcas;
+  else if (tipo === 'cat') base = E0.categorias;
+  else base = enK ? (SUBS.get(enK) || []) : [...SUBS.values()].flat();
+  mias[tipo].forEach(x => { if (tipo !== 'sub' || !enK || norm(x.cat || '') === enK || !x.cat) add(txt(x), 'mia'); });
   base.forEach(t => add(t, 'app'));
-  const campo = tipo === 'prod' ? 'prod' : tipo === 'marca' ? 'marca' : 'cat';
-  for (const p of items) { const v = p[campo]; if (v) { add(v, 'uso'); const e = map.get(norm(v)); if (e) e.n++; } }
+  for (const p of items) { const v = p[tipo]; if (v && (tipo !== 'sub' || !enK || norm(p.cat) === enK)) { add(v, 'uso'); const e = map.get(norm(v)); if (e) e.n++; } }
   if (tipo === 'marca' && indice) indice.marcas.forEach((t, i) => (indice.cuenta[i] || 2) >= 2 && add(t.length > 3 && t === t.toUpperCase() ? t.charAt(0) + t.slice(1).toLowerCase() : t, 'tienda'));
   return map;
 }
+// categoría y subcategoría de un producto (tus etiquetas, luego lo que ya anotaste, luego la lista de la app)
 function catDe(prod) {
   const k = norm(prod);
   const mia = mias.prod.find(x => typeof x === 'object' && norm(x.t) === k && x.cat);
-  if (mia) return mia.cat;
+  if (mia) return {cat: mia.cat, sub: mia.sub || ''};
   const usado = items.filter(p => norm(p.prod) === k && p.cat).sort((a, b) => (b.updated || 0) - (a.updated || 0))[0];
-  return usado ? usado.cat : PROD_CAT.get(k) || '';
+  if (usado) return {cat: usado.cat, sub: usado.sub || ''};
+  return PROD_CAT.get(k) || {cat: '', sub: ''};
+}
+function catDeSub(sub) {
+  const k = norm(sub);
+  const mia = mias.sub.find(x => typeof x === 'object' && norm(x.t) === k && x.cat);
+  return mia ? mia.cat : SUB_CAT.get(k) || (items.find(p => norm(p.sub) === k && p.cat) || {}).cat || '';
 }
 // sugerencias que coinciden con lo escrito: primero las que empiezan igual
-function sugerir(tipo, texto, extra) {
-  const q = norm(texto).trim(), all = etiquetas(tipo), out = [];
+function sugerir(tipo, texto, extra, en) {
+  const q = norm(texto).trim(), all = etiquetas(tipo, en), out = [];
   if (!q) {
-    let base = [...all.values()].filter(e => e.n).sort((a, b) => b.n - a.n).map(e => e.t);
+    let base = tipo === 'sub' && en ? [...all.values()].map(e => e.t) : [...all.values()].filter(e => e.n).sort((a, b) => b.n - a.n).map(e => e.t);
     if (extra) base = [...extra, ...base];
-    return [...new Set(base)].slice(0, 12);
+    return [...new Set(base)].slice(0, tipo === 'sub' ? 30 : 12);
   }
   const ext = new Set((extra || []).map(norm));
   for (const e of all.values()) {
@@ -180,27 +206,33 @@ function sugerir(tipo, texto, extra) {
   out.sort((a, b) => a.r - b.r || a.l - b.l || a.t.localeCompare(b.t, 'es'));
   return out.slice(0, 14).map(x => x.t);
 }
-function agregarEtiqueta(tipo, t, cat) {
+// ctx: {cat, sub} para productos, {cat} para subcategorías
+function agregarEtiqueta(tipo, t, ctx) {
   t = String(t || '').replace(/\s+/g, ' ').trim(); if (!t) return false;
   t = t.charAt(0).toUpperCase() + t.slice(1);
   mias.ocultas[tipo] = mias.ocultas[tipo].filter(x => norm(x) !== norm(t));
-  const ya = mias[tipo].some(x => norm(typeof x === 'string' ? x : x.t) === norm(t));
-  if (!ya) mias[tipo].push(tipo === 'prod' ? {t, cat: cat || ''} : t);
-  else if (tipo === 'prod' && cat) mias.prod = mias.prod.map(x => norm(typeof x === 'string' ? x : x.t) === norm(t) ? {t, cat} : x);
+  if (ctx && !ctx.cat && ctx.sub) ctx = {...ctx, cat: catDeSub(ctx.sub)};
+  const obj = tipo === 'prod' ? {t, cat: ctx?.cat || '', sub: ctx?.sub || ''} : tipo === 'sub' ? {t, cat: ctx?.cat || ''} : t;
+  const i = mias[tipo].findIndex(x => norm(txt(x)) === norm(t));
+  if (i < 0) mias[tipo].push(obj);
+  else if (typeof obj === 'object' && obj.cat) mias[tipo][i] = obj;
   guardarMias();
   return t;
 }
 function quitarEtiqueta(tipo, t) {
   const k = norm(t);
   const n0 = mias[tipo].length;
-  mias[tipo] = mias[tipo].filter(x => norm(typeof x === 'string' ? x : x.t) !== k);
+  mias[tipo] = mias[tipo].filter(x => norm(txt(x)) !== k);
   if (mias[tipo].length === n0 || etiquetas(tipo).has(k)) { if (!mias.ocultas[tipo].some(x => norm(x) === k)) mias.ocultas[tipo].push(t); }
   guardarMias();
 }
 
 /* ================= Vista ================= */
 const titulo = p => p.prod || p.name || '';
-function matches(p, words) { const h = norm([p.name, p.prod, p.marca, p.cat, p.desc, p.price != null ? p.price.toFixed(2) : ''].join(' ')); return words.every(w => h.includes(w)); }
+const cantTxt = p => p.cant ? `${String(p.cant).replace('.', ',')} ${p.unidad || ''}`.trim() : '';
+const lineaMarca = p => [p.marca, cantTxt(p)].filter(Boolean).join(' · ');
+const lineaCat = p => [p.cat, p.sub].filter(Boolean).join(' · ');
+function matches(p, words) { const h = norm([p.name, p.prod, p.marca, p.cat, p.sub, cantTxt(p), p.desc, p.price != null ? p.price.toFixed(2) : ''].join(' ')); return words.every(w => h.includes(w)); }
 function hl(text, words) {
   if (!words.length) return esc(text);
   const n = norm(text); if (n.length !== text.length) return esc(text);
@@ -212,7 +244,7 @@ function hl(text, words) {
 }
 function render() {
   const words = norm(query).split(/\s+/).filter(Boolean);
-  let list = items.filter(p => (!cat || p.cat === cat) && matches(p, words));
+  let list = items.filter(p => (!cat || p.cat === cat) && (!sub || p.sub === sub) && matches(p, words));
   const pr = p => p.price == null ? Infinity : p.price;
   const cmp = {az: (a, b) => (a.name || '').localeCompare(b.name || '', 'es'), new: (a, b) => (b.created || 0) - (a.created || 0), lo: (a, b) => pr(a) - pr(b), hi: (a, b) => (b.price ?? -1) - (a.price ?? -1)}[sort] || ((a, b) => 0);
   const w0 = words.join(' ');
@@ -220,13 +252,18 @@ function render() {
   const cats = [...new Set(items.map(p => p.cat).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   if (cat && !cats.includes(cat)) cat = '';
   $('chips').innerHTML = cats.length ? ['', ...cats].map(c => `<button class="chip" type="button" data-cat="${esc(c)}" aria-pressed="${c === cat}">${c ? esc(c) : 'Todas'}</button>`).join('') : '';
+  // al elegir una categoría aparecen sus subcategorías (por ejemplo Abarrotes → Aceites)
+  const subs = cat ? [...new Set(items.filter(p => p.cat === cat).map(p => p.sub).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es')) : [];
+  if (sub && !subs.includes(sub)) sub = '';
+  $('subchips').innerHTML = subs.length ? ['', ...subs].map(c => `<button class="chip sm" type="button" data-sub="${esc(c)}" aria-pressed="${c === sub}">${c ? esc(c) : 'Todo ' + esc(cat.toLowerCase())}</button>`).join('') : '';
+  $('subchips').hidden = !subs.length;
   $('count').textContent = items.length ? (list.length === items.length ? `${items.length} producto${items.length === 1 ? '' : 's'}` : `${list.length} de ${items.length} productos`) : 'Catálogo vacío';
   if (!items.length) { $('grid').innerHTML = `<div class="empty"><strong>Todavía no hay productos</strong>Toca <b>Agregar producto</b> y elige el producto, la marca, la categoría y el precio.</div>`; return; }
   if (!list.length) { $('grid').innerHTML = `<div class="empty"><strong>Nada con “${esc(query)}”</strong>Prueba con otra palabra o agrégalo como producto nuevo.</div>`; return; }
   $('grid').innerHTML = list.map(p => {
     const src = imgSrc(p);
     return `<button class="card" type="button" data-id="${esc(p.id)}"><div class="ph${src ? '' : ' none'}">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : `<b>${esc(titulo(p).trim().charAt(0).toUpperCase() || '?')}</b>`}</div>
-      <div class="cb">${p.cat ? `<span class="cat">${hl(p.cat, words)}</span>` : ''}<h3>${hl(titulo(p), words)}</h3>${p.marca ? `<span class="brand">${hl(p.marca, words)}</span>` : ''}<span class="price">${esc(fmt(p.price))}</span>${p.desc ? `<p class="desc">${hl(p.desc, words)}</p>` : ''}</div></button>`;
+      <div class="cb">${lineaCat(p) ? `<span class="cat">${hl(lineaCat(p), words)}</span>` : ''}<h3>${hl(titulo(p), words)}</h3>${lineaMarca(p) ? `<span class="brand">${hl(lineaMarca(p), words)}</span>` : ''}<span class="price">${esc(fmt(p.price))}</span>${p.desc ? `<p class="desc">${hl(p.desc, words)}</p>` : ''}</div></button>`;
   }).join('');
 }
 
@@ -236,9 +273,9 @@ function openView(p) {
   const src = imgSrc(p);
   $('vImg').className = 'big' + (src ? '' : ' none');
   $('vImg').innerHTML = src ? `<img src="${esc(src)}" alt="">` : `<b>${esc((titulo(p) || '?').charAt(0).toUpperCase())}</b>`;
-  $('vCat').textContent = p.cat || '';
+  $('vCat').textContent = lineaCat(p);
   $('vName').textContent = titulo(p);
-  $('vBrand').textContent = p.marca || ''; $('vBrand').hidden = !p.marca;
+  $('vBrand').textContent = lineaMarca(p); $('vBrand').hidden = !lineaMarca(p);
   $('vPrice').textContent = fmt(p.price);
   $('vDesc').textContent = p.desc || '';
   const d = t => t ? new Date(t).toLocaleDateString('es-PE', {day: 'numeric', month: 'long', year: 'numeric'}) : '';
@@ -248,58 +285,74 @@ function openView(p) {
 
 /* ================= Agregar / editar ================= */
 // img: {k:'keep'} | {k:'none'} | {k:'mine', blob, url} | {k:'web', c}
-let reopen = false, img = {k: 'keep'}, imgManual = false, cands = [], searchGen = 0, searchT, catAuto = false;
-const CAMPOS = {prod: 'fProd', marca: 'fMarca', cat: 'fCat'};
+let reopen = false, img = {k: 'keep'}, imgManual = false, cands = [], searchGen = 0, searchT, catAuto = false, subAuto = false;
+const CAMPOS = {prod: 'fProd', marca: 'fMarca', cat: 'fCat', sub: 'fSub'};
 function openEdit(p, back) {
-  reopen = !!back; current = p || null; imgManual = !!p; cands = []; img = {k: 'keep'}; catAuto = false;
+  reopen = !!back; current = p || null; imgManual = !!p; cands = []; img = {k: 'keep'}; catAuto = subAuto = false;
   $('eTitle').textContent = p ? 'Editar producto' : 'Agregar producto';
   $('eMsg').textContent = '';
-  $('fProd').value = p ? titulo(p) : ''; $('fMarca').value = p?.marca || ''; $('fCat').value = p?.cat || (p ? '' : cat || '');
+  $('fProd').value = p ? titulo(p) : ''; $('fMarca').value = p?.marca || '';
+  $('fCat').value = p?.cat || (p ? '' : cat || ''); $('fSub').value = p?.sub || (p ? '' : sub || '');
+  $('fCant').value = p?.cant || ''; $('fUni').value = p?.unidad || 'ml';
   $('fPrice').value = p?.price != null ? p.price.toFixed(2) : ''; $('fDesc').value = p?.desc || '';
   const src = p ? imgSrc(p) : '';
-  setThumb(src, p?.fotoDe ? 'Imagen: ' + p.fotoDe : (src ? 'Tu foto' : (p ? 'Sin foto' : 'Al elegir producto y marca busco la foto en Wong, Metro y Plaza Vea.')));
+  setThumb(src, p?.fotoDe ? 'Imagen: ' + p.fotoDe : (src ? 'Tu foto' : (p ? 'Sin foto' : 'Al elegir producto y marca aparece aquí la foto de Wong, Metro o Plaza Vea.')));
   paintAlts(); $('tiendas').hidden = true; activo = null; pintarChips();
   $('edit').showModal();
+  $('edit').scrollTop = 0;
   if (!p) $('fProd').focus();
   cargarIndice().catch(() => {});
 }
 // chips de sugerencias bajo cada campo
 let activo = null;
+const PLURAL = {prod: 'los productos', marca: 'las marcas', cat: 'las categorías', sub: 'las subcategorías'};
 function pintarChips() {
   for (const [tipo, id] of Object.entries(CAMPOS)) {
     const box = $(id + 'S'), v = $(id).value.trim();
     const show = activo === tipo || (tipo === 'marca' && activo === null && !v && $('fProd').value.trim() && $('edit').open);
     if (!show) { box.hidden = true; box.innerHTML = ''; continue; }
     const extra = tipo === 'marca' ? marcasDe($('fProd').value).slice(0, 10) : null;
-    let list = sugerir(tipo, v, extra);
+    const en = tipo === 'sub' ? $('fCat').value.trim() : '';
+    let list = sugerir(tipo, v, extra, en);
     const exacta = v && list.some(t => norm(t) === norm(v));
     if (exacta && list.length === 1) list = [];
     let html = list.map(t => `<button type="button" class="tag${norm(t) === norm(v) ? ' sel' : ''}" data-tipo="${tipo}" data-t="${esc(t)}">${esc(t)}</button>`).join('');
-    if (v && !exacta && !etiquetas(tipo).has(norm(v)) && !list.some(t => norm(t).startsWith(norm(v)))) html += `<button type="button" class="tag nueva" data-tipo="${tipo}" data-nueva="${esc(v)}">+ Agregar “${esc(v)}” como ${NOMBRE[tipo]}</button>`;
-    if (!html && !v) html = `<span class="tnote">Escribe para ver ${tipo === 'cat' ? 'las categorías' : tipo === 'marca' ? 'las marcas' : 'los productos'}.</span>`;
+    // siempre se puede crear una etiqueta nueva con lo escrito
+    if (v && !exacta) html += `<button type="button" class="tag nueva" data-tipo="${tipo}" data-nueva="${esc(v)}" aria-label="Agregar ${esc(v)} como ${NOMBRE[tipo]}"><b aria-hidden="true">+</b> Agregar “${esc(v)}”</button>`;
+    else if (!v) html += `<span class="tnote">${list.length ? `¿No está? Escribe ${tipo === 'marca' || tipo === 'cat' || tipo === 'sub' ? 'la nueva' : 'el nuevo'} y toca <b>+</b>.` : `Escribe para ver ${PLURAL[tipo]}${tipo === 'sub' && !en ? ' (o elige primero la categoría)' : ''}.`}</span>`;
     if (tipo === 'marca' && !v && extra && extra.length) html = `<span class="tnote">Marcas de ${esc($('fProd').value.trim().toLowerCase())}:</span>` + html;
+    if (tipo === 'sub' && !v && en && list.length) html = `<span class="tnote">Subcategorías de ${esc(en)}:</span>` + html;
     box.innerHTML = html; box.hidden = !html;
   }
+}
+function siguiente() {
+  for (const t of ['marca', 'cat', 'sub']) if (!$(CAMPOS[t]).value.trim()) { $(CAMPOS[t]).focus(); activo = t; pintarChips(); return; }
+  activo = null; pintarChips();
+  (!$('fCant').value.trim() ? $('fCant') : $('fPrice')).focus();
 }
 function elegir(tipo, t) {
   $(CAMPOS[tipo]).value = t;
   if (tipo === 'prod') {
     const c = catDe(t);
-    if (c && (!$('fCat').value.trim() || catAuto)) { $('fCat').value = c; catAuto = true; }
-    activo = null; pintarChips();
-    if (!$('fMarca').value.trim()) { $('fMarca').focus(); activo = 'marca'; pintarChips(); }
-  } else {
-    if (tipo === 'cat') catAuto = false;
-    activo = null; pintarChips();
-    if (tipo === 'marca' && !$('fCat').value.trim()) { $('fCat').focus(); activo = 'cat'; pintarChips(); }
-    else if (tipo === 'marca' || tipo === 'cat') $('fPrice').focus();
+    if (c.cat && (!$('fCat').value.trim() || catAuto)) { $('fCat').value = c.cat; catAuto = true; }
+    if (c.sub && norm(c.cat) === norm($('fCat').value) && (!$('fSub').value.trim() || subAuto)) { $('fSub').value = c.sub; subAuto = true; }
+  } else if (tipo === 'cat') {
+    catAuto = false;
+    // si la subcategoría no es de esta categoría, se borra
+    const s = $('fSub').value.trim();
+    if (s && catDeSub(s) && norm(catDeSub(s)) !== norm(t)) { $('fSub').value = ''; subAuto = false; }
+  } else if (tipo === 'sub') {
+    subAuto = false;
+    const c = catDeSub(t);
+    if (c && !$('fCat').value.trim()) $('fCat').value = c;
   }
+  siguiente();
   datosCambiaron();
 }
 for (const [tipo, id] of Object.entries(CAMPOS)) {
   const el = $(id);
   el.addEventListener('focus', () => { activo = tipo; pintarChips(); });
-  el.addEventListener('input', () => { activo = tipo; if (tipo === 'cat') catAuto = false; pintarChips(); datosCambiaron(); });
+  el.addEventListener('input', () => { activo = tipo; if (tipo === 'cat') catAuto = false; if (tipo === 'sub') subAuto = false; pintarChips(); datosCambiaron(); });
   el.addEventListener('keydown', e => {
     if (e.key !== 'Enter') return;
     const first = $(id + 'S').querySelector('.tag[data-t]:not(.sel)');
@@ -310,7 +363,8 @@ $('form').addEventListener('click', e => {
   const b = e.target.closest('.tag'); if (!b) return;
   const tipo = b.dataset.tipo;
   if (b.dataset.nueva != null) {
-    const t = agregarEtiqueta(tipo, b.dataset.nueva, tipo === 'prod' ? $('fCat').value.trim() : '');
+    const ctx = {cat: $('fCat').value.trim(), sub: $('fSub').value.trim()};
+    const t = agregarEtiqueta(tipo, b.dataset.nueva, ctx);
     toast(`Etiqueta de ${NOMBRE[tipo]} agregada: ${t}`);
     elegir(tipo, t); return;
   }
@@ -318,9 +372,15 @@ $('form').addEventListener('click', e => {
 });
 // al tocar fuera de los campos se esconden las sugerencias
 $('edit').addEventListener('focusin', e => { const t = Object.entries(CAMPOS).find(([, id]) => id === e.target.id); if (!t && !e.target.closest('.tags')) { activo = null; pintarChips(); } });
+// al guardar, un producto nuevo recuerda su categoría y subcategoría para la próxima vez
+function recordar(p) {
+  const i = mias.prod.findIndex(x => norm(txt(x)) === norm(p.prod));
+  if (i >= 0 && p.cat) { mias.prod[i] = {t: txt(mias.prod[i]), cat: p.cat, sub: p.sub || ''}; guardarMias(); }
+  if (p.sub && p.cat) { const j = mias.sub.findIndex(x => norm(txt(x)) === norm(p.sub)); if (j >= 0 && !mias.sub[j].cat) { mias.sub[j] = {t: txt(mias.sub[j]), cat: p.cat}; guardarMias(); } }
+}
 
 function setThumb(src, note) {
-  $('thumb').innerHTML = src ? `<img src="${esc(src)}" alt="Imagen del producto">` : 'Sin foto';
+  $('thumb').innerHTML = src ? `<img src="${esc(src)}" alt="Imagen del producto">` : 'Aquí aparece la foto del producto';
   $('isrc').textContent = note || '';
   $('noImg').hidden = !src;
 }
@@ -328,7 +388,7 @@ function paintAlts() {
   $('alts').hidden = cands.length < 2;
   $('alts').innerHTML = cands.map((c, i) => `<button class="alt" type="button" data-i="${i}" aria-pressed="${img.k === 'web' && img.c === c}" title="${esc(c.title || '')}" aria-label="Usar imagen ${i + 1}: ${esc(c.title || '')}"><img src="${esc(c.thumb)}" alt="" loading="lazy"></button>`).join('');
 }
-function useCand(c) { img = {k: 'web', c}; setThumb(c.thumb, `Foto de ${c.from}: ${c.title}. Si no es, toca otra abajo.`); paintAlts(); }
+function useCand(c) { img = {k: 'web', c}; setThumb(c.src, `Foto de ${c.from}: ${c.title}. Si no es, toca otra abajo.`); paintAlts(); }
 function linksTiendas(q) {
   const e = encodeURIComponent(q);
   $('tWong').href = `https://www.wong.pe/${e}?_q=${e}&map=ft`;
@@ -344,7 +404,7 @@ async function webSearch(force) {
   $('isrc').textContent = 'Buscando la foto en los supermercados…';
   linksTiendas([prod, marca].filter(Boolean).join(' '));
   let list = [];
-  try { list = await buscarFotos(prod, marca, $('fDesc').value); }
+  try { list = await buscarFotos(prod, marca, $('fDesc').value, $('fCant').value.replace(',', '.'), $('fUni').value); }
   catch { if (gen === searchGen) $('isrc').textContent = 'No pude cargar las fotos de los supermercados (¿sin internet?). Puedes poner tu propia foto.'; return; }
   if (gen !== searchGen) return;
   cands = list;
@@ -356,6 +416,8 @@ function datosCambiaron() {
   clearTimeout(searchT); searchT = setTimeout(() => webSearch(false), 500);
 }
 $('fDesc').addEventListener('input', datosCambiaron);
+$('fCant').addEventListener('input', datosCambiaron);
+$('fUni').addEventListener('change', datosCambiaron);
 $('webBtn').onclick = () => { imgManual = false; webSearch(true); };
 $('alts').onclick = e => { const b = e.target.closest('.alt'); if (b) { imgManual = true; useCand(cands[+b.dataset.i]); } };
 $('fImg').onchange = async e => {
@@ -373,13 +435,15 @@ $('edit').addEventListener('paste', async e => {
 $('form').onsubmit = async e => {
   e.preventDefault();
   const cap = s => { s = s.replace(/\s+/g, ' ').trim(); return s ? s.charAt(0).toUpperCase() + s.slice(1) : ''; };
-  const prod = cap($('fProd').value), marca = cap($('fMarca').value), categoria = cap($('fCat').value);
+  const prod = cap($('fProd').value), marca = cap($('fMarca').value), categoria = cap($('fCat').value), subcat = cap($('fSub').value);
   if (!prod) { $('eMsg').textContent = 'Falta el producto.'; $('fProd').focus(); return; }
   const pv = $('fPrice').value.trim().replace(/^s\/\.?|[\s$]/gi, '').replace(',', '.');
   const price = pv === '' ? null : Math.round(parseFloat(pv) * 100) / 100;
   if (pv !== '' && isNaN(price)) { $('eMsg').textContent = 'El precio no es un número.'; $('fPrice').focus(); return; }
+  const cv = $('fCant').value.trim().replace(',', '.'), cant = cv === '' ? null : Number(cv);
+  if (cv !== '' && !(cant > 0)) { $('eMsg').textContent = 'La cantidad no es un número.'; $('fCant').focus(); return; }
   const now = Date.now(), was = current;
-  const p = {...(was || {}), id: was?.id || newId(), prod, marca, name: [prod, marca].filter(Boolean).join(' '), price, cat: categoria, desc: $('fDesc').value.trim(), created: was?.created || now, updated: now};
+  const p = {...(was || {}), id: was?.id || newId(), prod, marca, name: [prod, marca].filter(Boolean).join(' '), price, cat: categoria, sub: subcat, cant, unidad: cant ? $('fUni').value : '', desc: $('fDesc').value.trim(), created: was?.created || now, updated: now};
   $('saveBtn').disabled = true; $('saveBtn').textContent = 'Guardando…';
   try {
     if (img.k === 'none') { delete p.foto; delete p.fotoUrl; delete p.fotoDe; p.noAuto = true; }
@@ -389,7 +453,7 @@ $('form').onsubmit = async e => {
       try { p.foto = await fetchImage(img.c.src); delete p.fotoUrl; } catch { delete p.foto; p.fotoUrl = img.c.src; }
     }
     searchGen++;
-    await put(p);
+    await put(p); recordar(p);
     $('edit').close();
     if (was && reopen) openView(p);
     if (!was) {
@@ -407,8 +471,8 @@ function hojaEtiquetas() {
   const all = [...etiquetas(etTipo).values()].sort((a, b) => a.t.localeCompare(b.t, 'es'));
   const tuyas = all.filter(e => e.src === 'mia');
   sheet('Etiquetas', `
-    <div class="seg" role="tablist">${Object.entries(NOMBRE).map(([k, v]) => `<button type="button" role="tab" data-et="${k}" aria-selected="${k === etTipo}">${v === 'categoría' ? 'Categorías' : v === 'marca' ? 'Marcas' : 'Productos'}</button>`).join('')}</div>
-    <form id="etForm" class="etadd"><input id="etNew" placeholder="Nueva etiqueta de ${NOMBRE[etTipo]}" autocomplete="off" aria-label="Nueva etiqueta">${etTipo === 'prod' ? `<input id="etCat" list="etCats" placeholder="Categoría" autocomplete="off" aria-label="Categoría del producto"><datalist id="etCats">${[...etiquetas('cat').values()].map(e => `<option value="${esc(e.t)}">`).join('')}</datalist>` : ''}<button class="btn pri" type="submit">Agregar</button></form>
+    <div class="seg" role="tablist">${Object.entries(NOMBRE).map(([k, v]) => `<button type="button" role="tab" data-et="${k}" aria-selected="${k === etTipo}">${{prod: 'Productos', marca: 'Marcas', cat: 'Categorías', sub: 'Subcategorías'}[k]}</button>`).join('')}</div>
+    <form id="etForm" class="etadd"><input id="etNew" placeholder="Nueva etiqueta de ${NOMBRE[etTipo]}" autocomplete="off" aria-label="Nueva etiqueta">${etTipo === 'prod' || etTipo === 'sub' ? `<input id="etCat" list="etCats" placeholder="Categoría" autocomplete="off" aria-label="Categoría"><datalist id="etCats">${[...etiquetas('cat').values()].map(e => `<option value="${esc(e.t)}">`).join('')}</datalist>` : ''}${etTipo === 'prod' ? `<input id="etSub" list="etSubs" placeholder="Subcategoría" autocomplete="off" aria-label="Subcategoría"><datalist id="etSubs">${[...etiquetas('sub').values()].map(e => `<option value="${esc(e.t)}">`).join('')}</datalist>` : ''}<button class="btn pri" type="submit">Agregar</button></form>
     <input id="etQ" type="search" placeholder="Buscar entre ${all.length} etiquetas…" autocomplete="off" aria-label="Buscar etiqueta" class="etq">
     <p class="meta" style="margin:0">${tuyas.length ? `Agregaste ${tuyas.length}. ` : ''}Toca la × para quitar una etiqueta que no usas.</p>
     <div class="etlist" id="etList"></div>`);
@@ -419,7 +483,7 @@ function hojaEtiquetas() {
   };
   pintar();
   $('etQ').oninput = pintar;
-  $('etForm').onsubmit = ev => { ev.preventDefault(); const t = agregarEtiqueta(etTipo, $('etNew').value, $('etCat')?.value.trim()); if (t) { toast(`Etiqueta agregada: ${t}`); hojaEtiquetas(); $('etNew').focus(); } };
+  $('etForm').onsubmit = ev => { ev.preventDefault(); const t = agregarEtiqueta(etTipo, $('etNew').value, {cat: $('etCat')?.value.trim() || '', sub: $('etSub')?.value.trim() || ''}); if (t) { toast(`Etiqueta agregada: ${t}`); hojaEtiquetas(); $('etNew').focus(); } };
   $('etList').onclick = ev => { const b = ev.target.closest('[data-quitar]'); if (b) { quitarEtiqueta(etTipo, b.dataset.quitar); b.parentElement.remove(); } };
   $('sB').querySelector('.seg').onclick = ev => { const b = ev.target.closest('[data-et]'); if (b) { etTipo = b.dataset.et; hojaEtiquetas(); } };
 }
@@ -443,7 +507,8 @@ document.addEventListener('click', e => {
 $('addBtn').onclick = () => openEdit(null);
 $('q').addEventListener('input', e => { query = e.target.value; render(); });
 $('sort').onchange = e => { sort = e.target.value; ls.set('catalogo.sort', sort); render(); };
-$('chips').onclick = e => { const b = e.target.closest('.chip'); if (b) { cat = b.dataset.cat; render(); } };
+$('chips').onclick = e => { const b = e.target.closest('.chip'); if (b) { cat = b.dataset.cat; sub = ''; render(); } };
+$('subchips').onclick = e => { const b = e.target.closest('.chip'); if (b) { sub = b.dataset.sub; render(); } };
 $('grid').onclick = e => { const c = e.target.closest('.card'); if (c) { const p = items.find(x => x.id === c.dataset.id); p && openView(p); } };
 $('editBtn').onclick = () => { const p = current; $('view').close(); openEdit(p, true); };
 $('copyBtn').onclick = async () => { const p = current; try { await navigator.clipboard.writeText(`${p.name} — ${fmt(p.price)}${p.desc ? '\n' + p.desc : ''}`); toast('Copiado'); } catch { toast('No se pudo copiar'); } };
@@ -496,7 +561,7 @@ $('impFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
     const j = JSON.parse(await f.text()); if (!j || !Array.isArray(j.productos)) throw new Error('El archivo no es una copia del catálogo');
-    if (j.etiquetas) for (const k of ['prod', 'marca', 'cat']) for (const x of j.etiquetas[k] || []) agregarEtiqueta(k, typeof x === 'string' ? x : x.t, x.cat);
+    if (j.etiquetas) for (const k of ['prod', 'marca', 'cat', 'sub']) for (const x of j.etiquetas[k] || []) agregarEtiqueta(k, txt(x), x);
     let n = 0;
     for (const r of j.productos) {
       if (!r || !r.id || !r.name) continue;
