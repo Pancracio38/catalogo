@@ -351,7 +351,7 @@ function elegir(tipo, t) {
 }
 for (const [tipo, id] of Object.entries(CAMPOS)) {
   const el = $(id);
-  el.addEventListener('focus', () => { activo = tipo; pintarChips(); });
+  el.addEventListener('focus', () => { activo = tipo; pintarChips(); if (matchMedia('(max-width: 700px)').matches) setTimeout(() => el.closest('.f').scrollIntoView({block: 'start', behavior: 'smooth'}), 300); });
   el.addEventListener('input', () => { activo = tipo; if (tipo === 'cat') catAuto = false; if (tipo === 'sub') subAuto = false; pintarChips(); datosCambiaron(); });
   el.addEventListener('keydown', e => {
     if (e.key !== 'Enter') return;
@@ -530,7 +530,7 @@ $('menuBtn').onclick = () => {
     <p class="meta" style="margin:0">Tus productos y fotos se guardan solo en este dispositivo. Guarda una copia de vez en cuando (por ejemplo en Drive o WhatsApp) para no perderlos si cambias de celular.</p>
     <button class="btn" type="button" data-act="export">Guardar copia de seguridad</button>
     <button class="btn" type="button" data-act="import">Restaurar una copia</button>
-    <button class="btn" type="button" data-act="etiquetas">Etiquetas: productos, marcas y categorías</button>
+    <button class="btn" type="button" data-act="etiquetas">Administrar etiquetas</button>
     ${sin ? `<button class="btn" type="button" data-act="fotos">Buscar imágenes para ${sin} producto${sin === 1 ? '' : 's'} sin foto</button>` : ''}
     <p class="meta" style="margin:0">Fotos de Wong, Metro y Plaza Vea${indice ? ` (lista del ${esc(indice.v)})` : ''}.</p>`);
 };
