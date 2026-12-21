@@ -1,12 +1,12 @@
 // Primero intenta internet (así siempre llega la última versión); si no hay señal, usa lo guardado.
-// Solo guarda los archivos de la app y su tipografía, no las imágenes buscadas en internet.
+// Guarda los archivos de la app, su tipografía, la lista de fotos de los supermercados y las fotos ya vistas.
 const CACHE = 'catalogo';
-const BASE = ['./', './index.html', './app.js', './voz-worker.js', './lexico.js', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+const BASE = ['./', './index.html', './app.js', './etiquetas.js', './imagenes.json', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(BASE)));
   self.skipWaiting();
 });
-self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', e => e.waitUntil(caches.open(CACHE).then(c => Promise.all(['./voz-worker.js', './lexico.js'].map(f => c.delete(f)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   const r = e.request;
   if (r.method !== 'GET') return;

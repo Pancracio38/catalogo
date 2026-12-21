@@ -63,47 +63,72 @@ function shrink(blob, max) {
   });
 }
 const withTimeout = (ms, fn) => { const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms); return fn(ac.signal).finally(() => clearTimeout(t)); };
-const getJSON = (url, sig) => fetch(url, {signal: sig}).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
-
-/* Búsqueda de imágenes en internet: Open Food Facts (productos con marca),
-   Wikipedia en español y Wikimedia Commons (objetos en general). */
-const STOP = new Set('de del la las el los con sin para por una uno unos unas en y x marca tipo precio soles sol pack paquete bolsa caja botella lata frasco'.split(' '));
-const UNIT = /\b\d+(?:[.,]\d+)?\s*(?:ml|cc|l|lt|lts|litros?|kg|kilos?|g|gr|grs|gramos?|un|und|unid|unidades|pzas?|piezas?|oz|cm|mm|m|metros?|x|%|pulg(?:adas)?|w|v)\b/gi;
-function cleanQuery(name) { return name.replace(UNIT, ' ').replace(/\b\d+\b/g, ' ').replace(/[^\p{L}\p{N}\s-]/gu, ' ').replace(/\s+/g, ' ').trim(); }
-const keyWords = q => norm(q).split(/[^a-z0-9ñ]+/).filter(w => w.length >= 3 && !STOP.has(w));
-const hits = (words, text) => { const t = norm(text); return words.filter(w => t.includes(w)).length; };
-async function searchImages(name) {
-  const q = cleanQuery(name); const words = keyWords(q);
-  if (!words.length) return [];
-  const enc = encodeURIComponent;
-  const need = Math.max(1, Math.ceil(words.length / 2));
-  const off = withTimeout(9000, sig => getJSON(`https://search.openfoodfacts.org/search?q=${enc(q)}&page_size=12&fields=product_name,brands,image_front_url,image_front_small_url`, sig))
-    .then(j => (j.hits || []).filter(h => h.image_front_url).map(h => {
-      const title = [h.product_name, ...(Array.isArray(h.brands) ? h.brands : [h.brands || ''])].join(' ').replace(/xx:/g, '');
-      return {src: h.image_front_url, thumb: h.image_front_small_url || h.image_front_url, from: 'Open Food Facts', score: hits(words, title)};
-    }).filter(h => h.score >= need).sort((a, b) => b.score - a.score));
-  const wiki = withTimeout(9000, sig => getJSON(`https://es.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrsearch=${enc(q)}&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=600`, sig))
-    .then(j => Object.values(j.query?.pages || {}).sort((a, b) => a.index - b.index).filter(p => p.thumbnail && hits(words, p.title) >= 1 && !/\.svg/i.test(p.thumbnail.source))
-      .map(p => ({src: p.thumbnail.source, thumb: p.thumbnail.source, from: 'Wikipedia'})));
-  const commons = withTimeout(9000, sig => getJSON(`https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${enc(q)}&gsrlimit=8&prop=imageinfo&iiprop=url|mime&iiurlwidth=600`, sig))
-    .then(j => Object.values(j.query?.pages || {}).sort((a, b) => a.index - b.index).filter(p => /jpe?g|png|webp/.test(p.imageinfo?.[0]?.mime || ''))
-      .map(p => ({src: p.imageinfo[0].thumburl, thumb: p.imageinfo[0].thumburl, from: 'Wikimedia Commons'})));
-  const all = (await Promise.allSettled([off, wiki, commons])).flatMap(r => r.status === 'fulfilled' ? r.value : []);
-  const seen = new Set(), out = [];
-  for (const c of all) if (c.src && !seen.has(c.src)) { seen.add(c.src); out.push(c); }
-  if (!out.length && words.length > 2) return searchImages(words.slice(0, 2).join(' '));
-  return out.slice(0, 10);
-}
 async function fetchImage(src) {
-  const b = await withTimeout(12000, sig => fetch(src, {signal: sig}).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }));
+  const b = await withTimeout(15000, sig => fetch(src, {signal: sig}).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }));
   if (!/^image\//.test(b.type)) throw new Error('no es imagen');
   return b.size > 400000 ? shrink(b, 900) : b;
 }
-/* Pone la primera imagen encontrada a un producto ya guardado (por si se guardó antes de terminar la búsqueda) */
+
+/* Índice de productos de Wong, Metro y Plaza Vea con su foto (imagenes.json, lo arma herramientas/indice.py).
+   Las tiendas no dejan consultar su buscador desde otra página, por eso se guarda dentro de la app. */
+const TIENDA = {w: 'Wong', m: 'Metro', p: 'Plaza Vea'};
+let indice = null, indiceP = null;
+function cargarIndice() {
+  if (!indiceP) indiceP = fetch('imagenes.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(j => {
+    indice = {img: j.img, marcas: j.marcas, cuenta: j.n || [], cats: j.cats, v: j.v, pv: new Set(j.pv || []), partes: new Map()};
+    indice.filas = aFilas(j.p);
+    pintarChips(); // las marcas de las tiendas se suman a las sugerencias
+    return indice;
+  }).catch(e => { indiceP = null; throw e; });
+  return indiceP;
+}
+function aFilas(p) {
+  return p.map(([n, b, c, i]) => { const m = b >= 0 ? indice.marcas[b] : ''; return {n, b: m, bn: norm(m), c: c >= 0 ? indice.cats[c] : '', i, w: norm(n).split(/[^a-z0-9ñ]+/).filter(Boolean)}; });
+}
+// Plaza Vea va en archivos aparte por la inicial de la marca: solo se baja el que hace falta
+function partePV(marca) {
+  const k = norm(marca).replace(/[^a-z0-9]/g, ''), l = /^[a-z]/.test(k) ? k[0] : '_';
+  if (!indice.pv.has(l)) return Promise.resolve([]);
+  if (!indice.partes.has(l)) indice.partes.set(l, fetch(`imagenes/pv-${l}.json`).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(aFilas).catch(e => { indice.partes.delete(l); throw e; }));
+  return indice.partes.get(l);
+}
+const fotoUrl = (f, size) => `https://${indice.img[f.i[0]]}/arquivos/ids/${f.i.slice(1)}-${size}-${size}/p.jpg`;
+const STOP = new Set('de del la las el los con sin para por en y x a al su sus tipo pack paquete bolsa caja botella lata frasco unidad unidades und'.split(' '));
+const palabras = s => norm(s).split(/[^a-z0-9ñ]+/).filter(w => w && !STOP.has(w));
+const raiz = w => w.length > 5 ? w.slice(0, w.length - (/(es|s)$/.test(w) ? (w.endsWith('es') ? 2 : 1) : 0)) : w.replace(/s$/, '');
+// busca en el índice: producto + marca (+ detalle como "900 ml" para afinar)
+async function buscarFotos(prod, marca, detalle) {
+  await cargarIndice();
+  const pw = palabras(prod).map(raiz), mn = norm(marca).trim(), mw = palabras(marca), dw = palabras(detalle || '').filter(w => /\d/.test(w) || w.length > 3).map(raiz);
+  if (!pw.length && !mw.length) return [];
+  const tiene = (f, w) => f.w.some(x => x.startsWith(w));
+  const out = [];
+  let filas = indice.filas;
+  if (mn) filas = filas.concat(await partePV(marca).catch(() => []));
+  for (const f of filas) {
+    const pHit = pw.filter(w => tiene(f, w)).length;
+    if (pw.length && (pHit === 0 || !tiene(f, pw[0]) && pHit < Math.ceil(pw.length / 2))) continue;
+    let mHit = 0;
+    if (mn) { mHit = f.bn === mn ? 2 : mw.length && mw.every(w => tiene(f, w) || f.bn.includes(w)) ? 1 : 0; if (!mHit) continue; }
+    const s = pHit * 3 + (pHit === pw.length ? 2 : 0) + mHit * 2 + dw.filter(w => tiene(f, w)).length - f.w.length * 0.05 + (pw[0] && f.w.slice(0, 2).some(x => x.startsWith(pw[0])) ? 2 : 0) + pw.filter(w => f.w.some(x => x === w || x === w + 's' || x === w + 'es')).length;
+    out.push({f, s});
+  }
+  out.sort((a, b) => b.s - a.s);
+  return out.slice(0, 12).map(({f}) => ({src: fotoUrl(f, 600), thumb: fotoUrl(f, 200), from: TIENDA[f.i[0]], title: f.n}));
+}
+// marcas que se venden para un producto (para ofrecerlas antes de escribir)
+function marcasDe(prod) {
+  if (!indice || !prod) return [];
+  const pw = palabras(prod).map(raiz); if (!pw.length) return [];
+  const cnt = new Map();
+  for (const f of indice.filas) if (f.b && f.w.slice(0, 2).some(x => x.startsWith(pw[0])) && pw.every(w => f.w.some(x => x.startsWith(w)))) cnt.set(f.b, (cnt.get(f.b) || 0) + 1);
+  return [...cnt].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+}
+/* Pone una foto de tienda a un producto ya guardado */
 async function autoPhoto(p) {
   if (p.foto || p.fotoUrl || p.noAuto || !navigator.onLine) return false;
   try {
-    const c = (await searchImages(p.name))[0]; if (!c) return false;
+    const c = (await buscarFotos(p.prod || p.name, p.marca || '', p.desc))[0]; if (!c) return false;
     const fresh = items.find(x => x.id === p.id); if (!fresh || fresh.foto || fresh.fotoUrl || fresh.noAuto) return false;
     let blob = null; try { blob = await fetchImage(c.src); } catch {}
     await put({...fresh, ...(blob ? {foto: blob} : {fotoUrl: c.src}), fotoDe: c.from});
@@ -111,58 +136,71 @@ async function autoPhoto(p) {
   } catch { return false; }
 }
 
-/* ================= Entender lo dicho: nombre y precio ================= */
-const W = {cero:0,un:1,uno:1,una:1,dos:2,tres:3,cuatro:4,cinco:5,seis:6,siete:7,ocho:8,nueve:9,diez:10,once:11,doce:12,trece:13,catorce:14,quince:15,dieciseis:16,diecisiete:17,dieciocho:18,diecinueve:19,veinte:20,veintiun:21,veintiuno:21,veintidos:22,veintitres:23,veinticuatro:24,veinticinco:25,veintiseis:26,veintisiete:27,veintiocho:28,veintinueve:29,treinta:30,cuarenta:40,cincuenta:50,sesenta:60,setenta:70,ochenta:80,noventa:90,cien:100,ciento:100,doscientos:200,trescientos:300,cuatrocientos:400,quinientos:500,seiscientos:600,setecientos:700,ochocientos:800,novecientos:900,mil:1000};
-function wordsToDigits(text) {
-  const out = []; let run = [];
-  const numOf = r => { let total = 0, cur = 0; for (const k of r) { if (k === 'y') continue; const v = W[k]; if (v === 1000) { total += (cur || 1) * 1000; cur = 0; } else cur += v; } return String(total + cur); };
-  const flush = () => {
-    const tail = []; while (run.length && run[run.length - 1].k === 'y') tail.unshift(run.pop().raw);
-    if (run.length) out.push(numOf(run.map(r => r.k)));
-    out.push(...tail); run = [];
-  };
-  for (const tok of text.split(/\s+/).filter(Boolean)) {
-    const punct = (tok.match(/[.,;:!?]+$/) || [''])[0], k = norm(tok).replace(/[.,;:!?]+$/, '');
-    if (k in W && k !== 'un' && k !== 'una') { /* "un/una" se quedan como palabra ("una caja") */ run.push({k, raw: tok}); if (punct) { flush(); out[out.length - 1] += punct; } }
-    else if (k === 'y' && run.length) run.push({k, raw: tok});
-    else { flush(); out.push(tok); }
+/* ================= Etiquetas ================= */
+// Tipos: prod (producto), marca, cat (categoría). Vienen de etiquetas.js + las tuyas + lo que ya usaste.
+const E0 = window.ETIQUETAS || {productos: {}, marcas: [], categorias: []};
+const PROD_CAT = new Map(); // producto -> categoría
+for (const [c, list] of Object.entries(E0.productos)) for (const t of list) if (!PROD_CAT.has(norm(t))) PROD_CAT.set(norm(t), c);
+let mias = (() => { try { return JSON.parse(ls.get('catalogo.etiquetas')) || {}; } catch { return {}; } })();
+for (const k of ['prod', 'marca', 'cat', 'ocultas']) if (!mias[k]) mias[k] = k === 'ocultas' ? {prod: [], marca: [], cat: []} : [];
+const guardarMias = () => ls.set('catalogo.etiquetas', JSON.stringify(mias));
+const NOMBRE = {prod: 'producto', marca: 'marca', cat: 'categoría'};
+function etiquetas(tipo) {
+  const map = new Map(), oc = new Set(mias.ocultas[tipo].map(norm));
+  const add = (t, src) => { t = String(t || '').trim(); const k = norm(t); if (t && !oc.has(k) && !map.has(k)) map.set(k, {t, src, n: 0}); };
+  const base = tipo === 'prod' ? Object.values(E0.productos).flat() : tipo === 'marca' ? E0.marcas : E0.categorias;
+  mias[tipo].forEach(t => add(typeof t === 'string' ? t : t.t, 'mia'));
+  base.forEach(t => add(t, 'app'));
+  const campo = tipo === 'prod' ? 'prod' : tipo === 'marca' ? 'marca' : 'cat';
+  for (const p of items) { const v = p[campo]; if (v) { add(v, 'uso'); const e = map.get(norm(v)); if (e) e.n++; } }
+  if (tipo === 'marca' && indice) indice.marcas.forEach((t, i) => (indice.cuenta[i] || 2) >= 2 && add(t.length > 3 && t === t.toUpperCase() ? t.charAt(0) + t.slice(1).toLowerCase() : t, 'tienda'));
+  return map;
+}
+function catDe(prod) {
+  const k = norm(prod);
+  const mia = mias.prod.find(x => typeof x === 'object' && norm(x.t) === k && x.cat);
+  if (mia) return mia.cat;
+  const usado = items.filter(p => norm(p.prod) === k && p.cat).sort((a, b) => (b.updated || 0) - (a.updated || 0))[0];
+  return usado ? usado.cat : PROD_CAT.get(k) || '';
+}
+// sugerencias que coinciden con lo escrito: primero las que empiezan igual
+function sugerir(tipo, texto, extra) {
+  const q = norm(texto).trim(), all = etiquetas(tipo), out = [];
+  if (!q) {
+    let base = [...all.values()].filter(e => e.n).sort((a, b) => b.n - a.n).map(e => e.t);
+    if (extra) base = [...extra, ...base];
+    return [...new Set(base)].slice(0, 12);
   }
-  flush();
-  return out.join(' ');
+  const ext = new Set((extra || []).map(norm));
+  for (const e of all.values()) {
+    const k = norm(e.t); let r;
+    if (k.startsWith(q)) r = 0; else if (k.split(/[\s-]+/).some(w => w.startsWith(q))) r = 1; else if (q.length >= 3 && k.includes(q)) r = 2; else continue;
+    out.push({t: e.t, r: r - (ext.has(k) ? 0.5 : 0) - (e.src !== 'tienda' ? 0.3 : 0) - Math.min(e.n, 5) * 0.05, l: k.length});
+  }
+  out.sort((a, b) => a.r - b.r || a.l - b.l || a.t.localeCompare(b.t, 'es'));
+  return out.slice(0, 14).map(x => x.t);
 }
-const CUR = '(?:soles?|s\\/\\.?|pesos?|d[oó]lares?|lucas?)';
-function parse(raw) {
-  let t = wordsToDigits(String(raw).replace(/\s+/g, ' ').trim());
-  // "12 con 50", "12 soles con 50 céntimos", "12 soles 50" -> 12.50
-  t = t.replace(new RegExp(`(\\d+)\\s*${CUR}?\\s+con\\s+(\\d{1,2})(?:\\s*c[eé]ntimos?)?\\b`, 'gi'), (m, a, b) => a + '.' + b.padStart(2, '0') + ' soles');
-  t = t.replace(new RegExp(`(\\d+)\\s*(${CUR})\\s+(\\d{1,2})(?:\\s*c[eé]ntimos?)?\\s*$`, 'i'), (m, a, c, b) => a + '.' + b.padStart(2, '0') + ' soles');
-  const re = new RegExp(`(s\\/\\.?\\s*|\\$\\s*)?(\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)(\\s*${CUR}(?![a-z]))?`, 'gi');
-  const ms = [...t.matchAll(re)];
-  if (!ms.length) return {name: clean(t), price: null};
-  const after = m => t.slice(m.index + m[0].length);
-  const score = m => (m[1] ? 3 : 0) + (m[3] ? 3 : 0)
-    + (/(precio|cuesta|vale|a|en|por|sale|esta|está|es)\s*:?\s*$/i.test(t.slice(0, m.index)) ? 1 : 0)
-    + (m.index + m[0].length >= t.replace(/[\s.,;:!?]+$/, '').length ? 1 : 0)
-    - (/^\s*(ml|cc|l|lt|lts|litros?|kg|kilos?|g|gr|grs|gramos?|un|und|unid|unidades|pzas?|piezas?|cm|mm|m|metros?|oz|x|%|pulg(adas)?|w|v|watts?|voltios?)\b/i.test(after(m)) ? 6 : 0)
-    - (/(x|de|por)\s*$/i.test(t.slice(0, m.index)) && !m[1] && !m[3] ? 1 : 0);
-  let best = null, bs = -99;
-  for (const m of ms) { const s = score(m); if (s >= bs) { best = m; bs = s; } }
-  if (bs < 0) return {name: clean(t), price: null};
-  let num = best[2];
-  if (/^\d{1,3}([.,]\d{3})+$/.test(num)) num = num.replace(/[.,]/g, '');
-  else if (/[.,]\d{3}[.,]\d{1,2}$/.test(num)) num = num.replace(/[.,](?=\d{3}[.,])/g, '');
-  num = num.replace(',', '.');
-  const name = t.slice(0, best.index) + ' ' + after(best);
-  return {name: clean(name), price: parseFloat(num)};
+function agregarEtiqueta(tipo, t, cat) {
+  t = String(t || '').replace(/\s+/g, ' ').trim(); if (!t) return false;
+  t = t.charAt(0).toUpperCase() + t.slice(1);
+  mias.ocultas[tipo] = mias.ocultas[tipo].filter(x => norm(x) !== norm(t));
+  const ya = mias[tipo].some(x => norm(typeof x === 'string' ? x : x.t) === norm(t));
+  if (!ya) mias[tipo].push(tipo === 'prod' ? {t, cat: cat || ''} : t);
+  else if (tipo === 'prod' && cat) mias.prod = mias.prod.map(x => norm(typeof x === 'string' ? x : x.t) === norm(t) ? {t, cat} : x);
+  guardarMias();
+  return t;
 }
-function clean(s) {
-  s = s.replace(/\s+/g, ' ').trim().replace(/^(?:agrega(?:r)?|anota(?:r)?|apunta(?:r)?|producto)\b\s*:?\s*/i, '');
-  for (let i = 0; i < 5; i++) s = s.replace(/[\s,;:.\-]*(?:\b(?:el precio es|precio|cuesta|vale|sale|a|en|por|de|y|con|son|es|está|esta|soles?)\b)?[\s,;:.\-]*$/i, '').trim();
-  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+function quitarEtiqueta(tipo, t) {
+  const k = norm(t);
+  const n0 = mias[tipo].length;
+  mias[tipo] = mias[tipo].filter(x => norm(typeof x === 'string' ? x : x.t) !== k);
+  if (mias[tipo].length === n0 || etiquetas(tipo).has(k)) { if (!mias.ocultas[tipo].some(x => norm(x) === k)) mias.ocultas[tipo].push(t); }
+  guardarMias();
 }
 
 /* ================= Vista ================= */
-function matches(p, words) { const h = norm([p.name, p.cat, p.desc, p.price != null ? p.price.toFixed(2) : ''].join(' ')); return words.every(w => h.includes(w)); }
+const titulo = p => p.prod || p.name || '';
+function matches(p, words) { const h = norm([p.name, p.prod, p.marca, p.cat, p.desc, p.price != null ? p.price.toFixed(2) : ''].join(' ')); return words.every(w => h.includes(w)); }
 function hl(text, words) {
   if (!words.length) return esc(text);
   const n = norm(text); if (n.length !== text.length) return esc(text);
@@ -176,20 +214,19 @@ function render() {
   const words = norm(query).split(/\s+/).filter(Boolean);
   let list = items.filter(p => (!cat || p.cat === cat) && matches(p, words));
   const pr = p => p.price == null ? Infinity : p.price;
-  const cmp = {az: (a, b) => a.name.localeCompare(b.name, 'es'), new: (a, b) => (b.created || 0) - (a.created || 0), lo: (a, b) => pr(a) - pr(b), hi: (a, b) => (b.price ?? -1) - (a.price ?? -1)}[sort] || ((a, b) => 0);
+  const cmp = {az: (a, b) => (a.name || '').localeCompare(b.name || '', 'es'), new: (a, b) => (b.created || 0) - (a.created || 0), lo: (a, b) => pr(a) - pr(b), hi: (a, b) => (b.price ?? -1) - (a.price ?? -1)}[sort] || ((a, b) => 0);
   const w0 = words.join(' ');
   list.sort((a, b) => (w0 ? norm(b.name).startsWith(w0) - norm(a.name).startsWith(w0) : 0) || cmp(a, b));
   const cats = [...new Set(items.map(p => p.cat).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   if (cat && !cats.includes(cat)) cat = '';
   $('chips').innerHTML = cats.length ? ['', ...cats].map(c => `<button class="chip" type="button" data-cat="${esc(c)}" aria-pressed="${c === cat}">${c ? esc(c) : 'Todas'}</button>`).join('') : '';
-  $('cats').innerHTML = cats.map(c => `<option value="${esc(c)}">`).join('');
   $('count').textContent = items.length ? (list.length === items.length ? `${items.length} producto${items.length === 1 ? '' : 's'}` : `${list.length} de ${items.length} productos`) : 'Catálogo vacío';
-  if (!items.length) { $('grid').innerHTML = `<div class="empty"><strong>Todavía no hay productos</strong>Toca <b>Agregar producto</b> y di el nombre y el precio.</div>`; return; }
+  if (!items.length) { $('grid').innerHTML = `<div class="empty"><strong>Todavía no hay productos</strong>Toca <b>Agregar producto</b> y elige el producto, la marca, la categoría y el precio.</div>`; return; }
   if (!list.length) { $('grid').innerHTML = `<div class="empty"><strong>Nada con “${esc(query)}”</strong>Prueba con otra palabra o agrégalo como producto nuevo.</div>`; return; }
   $('grid').innerHTML = list.map(p => {
     const src = imgSrc(p);
-    return `<button class="card" type="button" data-id="${esc(p.id)}"><div class="ph${src ? '' : ' none'}">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : `<b>${esc((p.name || '?').trim().charAt(0).toUpperCase())}</b>`}</div>
-      <div class="cb">${p.cat ? `<span class="cat">${hl(p.cat, words)}</span>` : ''}<h3>${hl(p.name, words)}</h3><span class="price">${esc(fmt(p.price))}</span>${p.desc ? `<p class="desc">${hl(p.desc, words)}</p>` : ''}</div></button>`;
+    return `<button class="card" type="button" data-id="${esc(p.id)}"><div class="ph${src ? '' : ' none'}">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : `<b>${esc(titulo(p).trim().charAt(0).toUpperCase() || '?')}</b>`}</div>
+      <div class="cb">${p.cat ? `<span class="cat">${hl(p.cat, words)}</span>` : ''}<h3>${hl(titulo(p), words)}</h3>${p.marca ? `<span class="brand">${hl(p.marca, words)}</span>` : ''}<span class="price">${esc(fmt(p.price))}</span>${p.desc ? `<p class="desc">${hl(p.desc, words)}</p>` : ''}</div></button>`;
   }).join('');
 }
 
@@ -198,9 +235,10 @@ function openView(p) {
   current = p;
   const src = imgSrc(p);
   $('vImg').className = 'big' + (src ? '' : ' none');
-  $('vImg').innerHTML = src ? `<img src="${esc(src)}" alt="">` : `<b>${esc((p.name || '?').charAt(0).toUpperCase())}</b>`;
+  $('vImg').innerHTML = src ? `<img src="${esc(src)}" alt="">` : `<b>${esc((titulo(p) || '?').charAt(0).toUpperCase())}</b>`;
   $('vCat').textContent = p.cat || '';
-  $('vName').textContent = p.name;
+  $('vName').textContent = titulo(p);
+  $('vBrand').textContent = p.marca || ''; $('vBrand').hidden = !p.marca;
   $('vPrice').textContent = fmt(p.price);
   $('vDesc').textContent = p.desc || '';
   const d = t => t ? new Date(t).toLocaleDateString('es-PE', {day: 'numeric', month: 'long', year: 'numeric'}) : '';
@@ -210,19 +248,77 @@ function openView(p) {
 
 /* ================= Agregar / editar ================= */
 // img: {k:'keep'} | {k:'none'} | {k:'mine', blob, url} | {k:'web', c}
-let reopen = false, img = {k: 'keep'}, imgManual = false, cands = [], searchGen = 0, searchT;
+let reopen = false, img = {k: 'keep'}, imgManual = false, cands = [], searchGen = 0, searchT, catAuto = false;
+const CAMPOS = {prod: 'fProd', marca: 'fMarca', cat: 'fCat'};
 function openEdit(p, back) {
-  reopen = !!back; current = p || null; imgManual = !!p; cands = []; img = {k: 'keep'};
+  reopen = !!back; current = p || null; imgManual = !!p; cands = []; img = {k: 'keep'}; catAuto = false;
   $('eTitle').textContent = p ? 'Editar producto' : 'Agregar producto';
-  $('voiceBox').hidden = !!p;
-  $('said').value = ''; $('eMsg').textContent = ''; $('vState').textContent = '';
-  $('fName').value = p?.name || ''; $('fPrice').value = p?.price != null ? p.price.toFixed(2) : ''; $('fCat').value = p?.cat || cat || ''; $('fDesc').value = p?.desc || '';
+  $('eMsg').textContent = '';
+  $('fProd').value = p ? titulo(p) : ''; $('fMarca').value = p?.marca || ''; $('fCat').value = p?.cat || (p ? '' : cat || '');
+  $('fPrice').value = p?.price != null ? p.price.toFixed(2) : ''; $('fDesc').value = p?.desc || '';
   const src = p ? imgSrc(p) : '';
-  setThumb(src, p?.fotoDe ? 'Imagen: ' + p.fotoDe : (src ? 'Tu foto' : (p ? 'Sin foto' : 'Al escribir el nombre busco una imagen en internet.')));
-  paintAlts(); $('gLink').hidden = true; showSug([]);
+  setThumb(src, p?.fotoDe ? 'Imagen: ' + p.fotoDe : (src ? 'Tu foto' : (p ? 'Sin foto' : 'Al elegir producto y marca busco la foto en Wong, Metro y Plaza Vea.')));
+  paintAlts(); $('tiendas').hidden = true; activo = null; pintarChips();
   $('edit').showModal();
-  if (!p && engine) startDict('add'); else if (!p) $('fName').focus();
+  if (!p) $('fProd').focus();
+  cargarIndice().catch(() => {});
 }
+// chips de sugerencias bajo cada campo
+let activo = null;
+function pintarChips() {
+  for (const [tipo, id] of Object.entries(CAMPOS)) {
+    const box = $(id + 'S'), v = $(id).value.trim();
+    const show = activo === tipo || (tipo === 'marca' && activo === null && !v && $('fProd').value.trim() && $('edit').open);
+    if (!show) { box.hidden = true; box.innerHTML = ''; continue; }
+    const extra = tipo === 'marca' ? marcasDe($('fProd').value).slice(0, 10) : null;
+    let list = sugerir(tipo, v, extra);
+    const exacta = v && list.some(t => norm(t) === norm(v));
+    if (exacta && list.length === 1) list = [];
+    let html = list.map(t => `<button type="button" class="tag${norm(t) === norm(v) ? ' sel' : ''}" data-tipo="${tipo}" data-t="${esc(t)}">${esc(t)}</button>`).join('');
+    if (v && !exacta && !etiquetas(tipo).has(norm(v)) && !list.some(t => norm(t).startsWith(norm(v)))) html += `<button type="button" class="tag nueva" data-tipo="${tipo}" data-nueva="${esc(v)}">+ Agregar “${esc(v)}” como ${NOMBRE[tipo]}</button>`;
+    if (!html && !v) html = `<span class="tnote">Escribe para ver ${tipo === 'cat' ? 'las categorías' : tipo === 'marca' ? 'las marcas' : 'los productos'}.</span>`;
+    if (tipo === 'marca' && !v && extra && extra.length) html = `<span class="tnote">Marcas de ${esc($('fProd').value.trim().toLowerCase())}:</span>` + html;
+    box.innerHTML = html; box.hidden = !html;
+  }
+}
+function elegir(tipo, t) {
+  $(CAMPOS[tipo]).value = t;
+  if (tipo === 'prod') {
+    const c = catDe(t);
+    if (c && (!$('fCat').value.trim() || catAuto)) { $('fCat').value = c; catAuto = true; }
+    activo = null; pintarChips();
+    if (!$('fMarca').value.trim()) { $('fMarca').focus(); activo = 'marca'; pintarChips(); }
+  } else {
+    if (tipo === 'cat') catAuto = false;
+    activo = null; pintarChips();
+    if (tipo === 'marca' && !$('fCat').value.trim()) { $('fCat').focus(); activo = 'cat'; pintarChips(); }
+    else if (tipo === 'marca' || tipo === 'cat') $('fPrice').focus();
+  }
+  datosCambiaron();
+}
+for (const [tipo, id] of Object.entries(CAMPOS)) {
+  const el = $(id);
+  el.addEventListener('focus', () => { activo = tipo; pintarChips(); });
+  el.addEventListener('input', () => { activo = tipo; if (tipo === 'cat') catAuto = false; pintarChips(); datosCambiaron(); });
+  el.addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    const first = $(id + 'S').querySelector('.tag[data-t]:not(.sel)');
+    if (first && norm(el.value) !== norm(first.dataset.t)) { e.preventDefault(); elegir(tipo, first.dataset.t); }
+  });
+}
+$('form').addEventListener('click', e => {
+  const b = e.target.closest('.tag'); if (!b) return;
+  const tipo = b.dataset.tipo;
+  if (b.dataset.nueva != null) {
+    const t = agregarEtiqueta(tipo, b.dataset.nueva, tipo === 'prod' ? $('fCat').value.trim() : '');
+    toast(`Etiqueta de ${NOMBRE[tipo]} agregada: ${t}`);
+    elegir(tipo, t); return;
+  }
+  elegir(tipo, b.dataset.t);
+});
+// al tocar fuera de los campos se esconden las sugerencias
+$('edit').addEventListener('focusin', e => { const t = Object.entries(CAMPOS).find(([, id]) => id === e.target.id); if (!t && !e.target.closest('.tags')) { activo = null; pintarChips(); } });
+
 function setThumb(src, note) {
   $('thumb').innerHTML = src ? `<img src="${esc(src)}" alt="Imagen del producto">` : 'Sin foto';
   $('isrc').textContent = note || '';
@@ -230,37 +326,36 @@ function setThumb(src, note) {
 }
 function paintAlts() {
   $('alts').hidden = cands.length < 2;
-  $('alts').innerHTML = cands.map((c, i) => `<button class="alt" type="button" data-i="${i}" aria-pressed="${img.k === 'web' && img.c === c}" aria-label="Usar imagen ${i + 1}"><img src="${esc(c.thumb)}" alt="" loading="lazy"></button>`).join('');
+  $('alts').innerHTML = cands.map((c, i) => `<button class="alt" type="button" data-i="${i}" aria-pressed="${img.k === 'web' && img.c === c}" title="${esc(c.title || '')}" aria-label="Usar imagen ${i + 1}: ${esc(c.title || '')}"><img src="${esc(c.thumb)}" alt="" loading="lazy"></button>`).join('');
 }
-function useCand(c) { img = {k: 'web', c}; setThumb(c.thumb, 'Imagen de internet (' + c.from + '). Toca otra abajo si no es la correcta.'); paintAlts(); }
+function useCand(c) { img = {k: 'web', c}; setThumb(c.thumb, `Foto de ${c.from}: ${c.title}. Si no es, toca otra abajo.`); paintAlts(); }
+function linksTiendas(q) {
+  const e = encodeURIComponent(q);
+  $('tWong').href = `https://www.wong.pe/${e}?_q=${e}&map=ft`;
+  $('tMetro').href = `https://www.metro.pe/${e}?_q=${e}&map=ft`;
+  $('tPlaza').href = `https://www.plazavea.com.pe/search/?_query=${e}`;
+  $('tiendas').hidden = false;
+}
 async function webSearch(force) {
-  const name = $('fName').value.trim();
+  const prod = $('fProd').value.trim(), marca = $('fMarca').value.trim();
   clearTimeout(searchT);
-  if (name.length < 3) return;
-  if (!navigator.onLine) { if (force) $('isrc').textContent = 'Sin internet: no puedo buscar imágenes ahora.'; return; }
+  if (prod.length < 3 && marca.length < 2) { if (force) $('isrc').textContent = 'Primero elige el producto.'; return; }
   const gen = ++searchGen;
-  $('isrc').textContent = 'Buscando imagen…';
-  const g = $('gLink'); g.href = 'https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(name); g.hidden = false;
+  $('isrc').textContent = 'Buscando la foto en los supermercados…';
+  linksTiendas([prod, marca].filter(Boolean).join(' '));
   let list = [];
-  try { list = await searchImages(name); } catch {}
+  try { list = await buscarFotos(prod, marca, $('fDesc').value); }
+  catch { if (gen === searchGen) $('isrc').textContent = 'No pude cargar las fotos de los supermercados (¿sin internet?). Puedes poner tu propia foto.'; return; }
   if (gen !== searchGen) return;
   cands = list;
-  if (!list.length) { if (img.k !== 'mine') $('isrc').textContent = 'No encontré una imagen. Puedes poner tu propia foto.'; paintAlts(); return; }
-  if (force || !imgManual) useCand(list[0]); else { $('isrc').textContent = 'Encontré imágenes: toca una para usarla.'; paintAlts(); }
+  if (!list.length) { if (img.k !== 'mine') { if (img.k === 'web') { img = {k: 'keep'}; setThumb(current ? imgSrc(current) : '', ''); } $('isrc').textContent = `No encontré “${[prod, marca].filter(Boolean).join(' ')}” en Wong, Metro ni Plaza Vea. Pon tu propia foto o búscala en las tiendas.`; } paintAlts(); return; }
+  if (force || !imgManual) useCand(list[0]); else { $('isrc').textContent = 'Encontré fotos en los supermercados: toca una para usarla.'; paintAlts(); }
 }
-function nameChanged() {
+function datosCambiaron() {
   if (imgManual || current) return; // al editar no se cambia la foto sola
-  clearTimeout(searchT); searchT = setTimeout(() => webSearch(false), 1100);
+  clearTimeout(searchT); searchT = setTimeout(() => webSearch(false), 500);
 }
-function fillFromSaid() {
-  const {name, price} = parse($('said').value);
-  if (name && name !== $('fName').value) { $('fName').value = name; nameChanged(); }
-  if (price != null && !isNaN(price)) $('fPrice').value = price.toFixed(2);
-  $('eMsg').textContent = '';
-}
-$('said').addEventListener('input', fillFromSaid);
-$('fName').addEventListener('input', () => { showSug([]); nameChanged(); });
-$('sug').onclick = e => { const b = e.target.closest('[data-sug]'); if (b) { $('fName').value = clean(b.dataset.sug); showSug([]); nameChanged(); } };
+$('fDesc').addEventListener('input', datosCambiaron);
 $('webBtn').onclick = () => { imgManual = false; webSearch(true); };
 $('alts').onclick = e => { const b = e.target.closest('.alt'); if (b) { imgManual = true; useCand(cands[+b.dataset.i]); } };
 $('fImg').onchange = async e => {
@@ -269,7 +364,7 @@ $('fImg').onchange = async e => {
   catch (err) { $('eMsg').textContent = err.message; }
 };
 $('noImg').onclick = () => { img = {k: 'none'}; imgManual = true; searchGen++; setThumb('', 'Sin foto'); paintAlts(); };
-// pegar una imagen copiada (por ejemplo desde Google Imágenes) con Ctrl+V o "Pegar"
+// pegar una imagen copiada (por ejemplo desde la página del supermercado) con Ctrl+V o "Pegar"
 $('edit').addEventListener('paste', async e => {
   const f = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'))?.getAsFile(); if (!f) return;
   e.preventDefault(); const blob = await shrink(f, 1200).catch(() => null); if (!blob) return;
@@ -277,15 +372,14 @@ $('edit').addEventListener('paste', async e => {
 });
 $('form').onsubmit = async e => {
   e.preventDefault();
-  stopDict(true);
-  if ($('said').value.trim() && !$('fName').value.trim()) fillFromSaid();
-  const name = $('fName').value.trim();
-  if (!name) { $('eMsg').textContent = 'Falta el nombre del producto.'; $('fName').focus(); return; }
+  const cap = s => { s = s.replace(/\s+/g, ' ').trim(); return s ? s.charAt(0).toUpperCase() + s.slice(1) : ''; };
+  const prod = cap($('fProd').value), marca = cap($('fMarca').value), categoria = cap($('fCat').value);
+  if (!prod) { $('eMsg').textContent = 'Falta el producto.'; $('fProd').focus(); return; }
   const pv = $('fPrice').value.trim().replace(/^s\/\.?|[\s$]/gi, '').replace(',', '.');
   const price = pv === '' ? null : Math.round(parseFloat(pv) * 100) / 100;
   if (pv !== '' && isNaN(price)) { $('eMsg').textContent = 'El precio no es un número.'; $('fPrice').focus(); return; }
   const now = Date.now(), was = current;
-  const p = {...(was || {}), id: was?.id || newId(), name, price, cat: $('fCat').value.trim(), desc: $('fDesc').value.trim(), created: was?.created || now, updated: now};
+  const p = {...(was || {}), id: was?.id || newId(), prod, marca, name: [prod, marca].filter(Boolean).join(' '), price, cat: categoria, desc: $('fDesc').value.trim(), created: was?.created || now, updated: now};
   $('saveBtn').disabled = true; $('saveBtn').textContent = 'Guardando…';
   try {
     if (img.k === 'none') { delete p.foto; delete p.fotoUrl; delete p.fotoDe; p.noAuto = true; }
@@ -299,312 +393,36 @@ $('form').onsubmit = async e => {
     $('edit').close();
     if (was && reopen) openView(p);
     if (!was) {
-      toast(`“${name}” agregado`, 'Agregar otro', () => openEdit(null));
+      toast(`“${p.name}” agregado`, 'Agregar otro', () => openEdit(null));
       if (!p.foto && !p.fotoUrl && !p.noAuto) autoPhoto(p);
     } else toast('Cambios guardados');
   } catch (err) { $('eMsg').textContent = 'No se pudo guardar: ' + (err && err.message || err); }
   finally { $('saveBtn').disabled = false; $('saveBtn').textContent = 'Guardar producto'; }
 };
+$('edit').addEventListener('close', () => { searchGen++; clearTimeout(searchT); activo = null; });
 
-/* ================= Corregir lo escuchado con el diccionario de productos y marcas ================= */
-// Clave "fonética" del español: así "asaite" y "aceite", o "dombitorio" y "Don Vittorio", quedan cerca.
-function fkey(s) {
-  return norm(s).replace(/[^a-z0-9ñ]/g, '').replace(/ch/g, 'C').replace(/ll/g, 'y').replace(/qu/g, 'k').replace(/c(?=[ei])/g, 's').replace(/c/g, 'k')
-    .replace(/z/g, 's').replace(/v/g, 'b').replace(/h/g, '').replace(/g(?=[ei])/g, 'j').replace(/x/g, 'ks').replace(/w/g, 'u').replace(/ñ/g, 'n').replace(/y$/, 'i').replace(/(.)\1+/g, '$1');
-}
-function lev(a, b) {
-  if (a === b) return 0; const m = a.length, n = b.length; if (!m || !n) return m || n;
-  let prev = Array.from({length: n + 1}, (_, j) => j);
-  for (let i = 1; i <= m; i++) { const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
-  return prev[n];
-}
-const sim = (a, b) => 1 - lev(a, b) / Math.max(a.length, b.length, 1);
-const STOPW = new Set(['de', 'del', 'con', 'la', 'el', 'los', 'las', 'y', 'en', 'a', 'al', 'para', 'sin', 'un', 'una', 'su', 'por']);
-let lexCache = null, lexN = -1;
-function lexicon() {
-  if (lexCache && lexN === items.length) return lexCache;
-  const L = window.LEXICO || {productos: [], marcas: []}, map = new Map();
-  const add = (text, kind) => { const k = fkey(text); if (k.length >= 3 && !map.has(k)) map.set(k, {text, kind, k}); };
-  L.productos.forEach(w => add(w, 'prod'));
-  L.marcas.forEach(w => add(w, 'marca'));
-  // palabras de tus productos (con su forma escrita, por ejemplo marcas que no están en la lista)
-  for (const p of items) for (const w of String(p.name).split(/\s+/)) if (/^[\p{L}]{4,}$/u.test(w) && !STOPW.has(norm(w))) add(w, /^\p{Lu}/u.test(w) ? 'marca' : 'prod');
-  lexCache = [...map.values()]; lexN = items.length; return lexCache;
-}
-function bestMatch(raw, afterProduct, kinds, first) {
-  const k = fkey(raw); if (k.length < 3) return null;
-  let best = null, bs = 0;
-  for (const e of lexicon()) {
-    if (kinds && !kinds.includes(e.kind)) continue;
-    if (Math.abs(e.k.length - k.length) > Math.max(3, e.k.length * 0.5)) continue;
-    const s = sim(k, e.k);
-    const need = e.k === k ? 0 : e.k.length < 5 ? 0.8 : (afterProduct && e.kind === 'marca' ? 0.55 : first && e.kind === 'prod' ? 0.6 : 0.7);
-    if (s >= need && s > bs) { bs = s; best = {...e, score: s}; }
-  }
-  return best;
-}
-// recorre las palabras y reemplaza grupos de 1 a 3 palabras por la entrada del diccionario más parecida
-function corregir(text) {
-  const words = String(text).replace(/[.,;:!?]+/g, ' ').split(/\s+/).filter(Boolean), out = [];
-  let i = 0, afterProd = false, slot = null;
-  while (i < words.length) {
-    if (/\d/.test(words[i])) { out.push(words[i]); i++; continue; }
-    let pick = null, used = 1;
-    for (let len = Math.min(3, words.length - i); len >= 1; len--) {
-      const win = words.slice(i, i + len); if (win.some(w => /\d/.test(w))) continue;
-      if (len === 1 && STOPW.has(norm(win[0]))) break;
-      const m = bestMatch(win.join(' '), afterProd, null, i === 0 && len > 1);
-      if (!m) continue;
-      // no "comerse" un "de"/"con" si sin él la palabra ya coincide igual o mejor
-      if (len > 1 && STOPW.has(norm(win[0]))) { const m2 = bestMatch(win.slice(1).join(' '), afterProd, null, false); if (m2 && m2.score + 0.05 >= m.score) continue; }
-      if (!pick || m.score > pick.score + 0.02 || (m.score >= pick.score - 0.02 && len > used)) { pick = m; used = len; }
-    }
-    if (pick) {
-      const orig = words.slice(i, i + used).join(' ');
-      if (pick.kind === 'marca' && !slot) slot = {at: out.length, raw: orig};
-      out.push(pick.kind === 'marca' || norm(orig) !== norm(pick.text) ? pick.text : orig);
-      afterProd = pick.kind === 'prod'; i += used;
-    } else {
-      if (afterProd && !slot && !STOPW.has(norm(words[i]))) slot = {at: out.length, raw: words[i]};
-      out.push(words[i]); if (!STOPW.has(norm(words[i]))) afterProd = false; i++;
-    }
-  }
-  return {text: out.join(' '), words: out, slot};
-}
-// otras marcas parecidas para ofrecer "¿Quisiste decir?"
-function sugerencias(c) {
-  if (!c.slot) return [];
-  const k = fkey(c.slot.raw), cur = norm(c.words[c.slot.at]);
-  return lexicon().filter(e => e.kind === 'marca' && norm(e.text) !== cur).map(e => ({e, s: sim(k, e.k)})).filter(x => x.s >= 0.45).sort((a, b) => b.s - a.s).slice(0, 3)
-    .map(x => { const w = c.words.slice(); w[c.slot.at] = x.e.text; return w.join(' '); });
-}
-function showSug(list) {
-  const el = $('sug');
-  el.hidden = !list.length;
-  el.innerHTML = list.length ? '<span>¿Quisiste decir?</span>' + list.map(t => `<button type="button" class="chip" data-sug="${esc(t)}">${esc(t.charAt(0).toUpperCase() + t.slice(1))}</button>`).join('') : '';
-}
-
-/* ================= Dictado ================= */
-// Dos motores: el dictado del navegador (Chrome, Edge, Samsung) y Whisper dentro de la app
-// (voz-worker.js) para navegadores como Opera, que tienen la función pero no la hacen funcionar.
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const isOpera = /OPR\/|OPT\/|OPX\/|Opera|OPiOS|OPRGX/i.test(navigator.userAgent);
-const canRec = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder && window.Worker);
-let engine = ls.get('catalogo.voz');
-if (engine === 'nativo' && !SR) engine = null;
-if (engine === 'whisper' && !canRec) engine = null;
-if (!engine) engine = SR && !isOpera ? 'nativo' : (canRec ? 'whisper' : '');
-const LANGS = ['es-PE', 'es-419', 'es-US', 'es-ES', 'es-MX', ''];
-let rec = null, dTarget = null, dBase = '', phase = '', langI = Number(ls.get('catalogo.lang') || 0) || 0, heard = false, started = false, watch = 0;
-if (engine) { $('mic').hidden = false; $('qMic').hidden = false; document.querySelectorAll('.fmic').forEach(b => b.hidden = false); }
-else $('vHelp').textContent = 'Escribe el nombre y el precio, por ejemplo: “Aceite Primor 900 ml 12.50”. También puedes usar el micrófono de tu teclado.';
-
-// los mensajes del dictado salen dentro de la ventana (un aviso suelto quedaría detrás de ella)
-function vSay(msg, bad) {
-  if (dTarget === 'q' || !$('edit').open) { if (msg && bad) toast(msg); return; }
-  $('vState').textContent = msg || ''; $('vState').classList.toggle('bad', !!bad);
-}
-function paintMic() {
-  const inForm = dTarget === 'name' || dTarget === 'price', what = dTarget === 'price' ? 'el precio' : 'el producto';
-  $('mic').classList.toggle('on', inForm && phase === 'listen');
-  $('mic').classList.toggle('wait', inForm && (phase === 'prep' || phase === 'think'));
-  $('micTxt').textContent = !inForm ? 'Toca para hablar' : phase === 'prep' ? 'Preparando el micrófono…' : phase === 'think' ? 'Entendiendo ' + what + '…' : phase === 'listen' ? 'Di ' + what + '… toca para terminar' : 'Toca para hablar';
-  document.querySelectorAll('.fmic').forEach(b => { const me = b.dataset.dict === dTarget; b.classList.toggle('on', me && phase === 'listen'); b.classList.toggle('wait', me && (phase === 'prep' || phase === 'think')); });
-  $('fName').classList.toggle('hot', dTarget === 'name' && !!phase);
-  $('fPrice').closest('.money').classList.toggle('hot', dTarget === 'price' && !!phase);
-  $('qMic').classList.toggle('on', dTarget === 'q' && phase === 'listen');
-}
-function endDict() { phase = ''; dTarget = null; rec = null; paintMic(); }
-let flow = false, gotText = false;
-function putText(target, txt) {
-  txt = String(txt || '').replace(/\s+/g, ' ').trim();
-  if (txt) gotText = true;
-  if (target === 'name') {
-    // si dijo también el precio con "soles"/"con", se separa; si no, todo es el nombre
-    const w = wordsToDigits(txt), r = parse(txt);
-    if (r.price != null && /\b(soles?|s\/|lucas?|c[eé]ntimos?|con \d|precio|cuesta|vale)\b/i.test(w)) { $('fName').value = r.name; $('fPrice').value = r.price.toFixed(2); }
-    else $('fName').value = clean(w);
-    // corrige con el diccionario y ofrece otras marcas parecidas
-    const c = corregir($('fName').value);
-    if (c.text) $('fName').value = clean(c.text);
-    showSug(sugerencias(c));
-    nameChanged();
-  } else if (target === 'price') {
-    const v = parsePrice(txt); if (v != null) $('fPrice').value = v.toFixed(2);
-  } else { const v = (dBase + ' ' + txt).trim(); $('q').value = v; query = v; render(); }
-}
-function parsePrice(raw) {
-  const t = wordsToDigits(String(raw)).toLowerCase().replace(/[.!?]+$/, '').replace(/(\d)\s*[-–:]\s*(\d{2})\b/g, '$1 $2').replace(/,(?=\d{1,2}\b)/g, '.');
-  const two = t.match(/^\D*?(\d+)\s+(?:soles?\s+)?(?:con\s+)?(\d{1,2})(?:\s*c[eé]ntimos?)?\D*$/);
-  if (two) return Number(two[1]) + Number(two[2].padEnd(2, '0').slice(0, 2)) / 100;
-  const m = t.match(/(\d+(?:\.\d{1,2})?)/);
-  if (m && /c[eé]ntimos?/.test(t) && !/sol/.test(t) && !m[1].includes('.')) return Number(m[1]) / 100;
-  const r = parse('precio ' + t).price;
-  return r != null ? r : (m ? Number(m[1]) : null);
-}
-// vocabulario para Whisper: marcas y productos comunes en Perú + lo que ya anotaste
-const VOCAB = 'aceite Primor, aceite Cocinero, aceite Ideal, arroz Costeño, arroz Paisana, azúcar rubia, leche Gloria, leche Laive, yogur, fideos Don Vittorio, fideos Molitalia, atún Florida, atún Campomar, Inca Kola, Coca Cola, Pepsi, agua San Luis, agua Cielo, detergente Bolívar, Ariel, Opal, Sapolio, lejía Clorox, jabón, papel higiénico Elite, Suave, galletas Soda Field, Casino, chocolate Sublime, café Altomayo, Nescafé, avena Quaker, harina Blanca Flor, margarina Dorina, mayonesa Alacena, sal Emsal, sillao, vinagre, gaseosa, cerveza Pilsen, Cristal, Cusqueña, un litro, medio kilo, 900 ml, paquete, botella, lata, bolsa';
-function promptFor(target) {
-  if (target === 'price') return 'Precio en soles.';
-  if (target === 'q') return 'Buscar: ' + [...new Set(items.slice(-30).map(p => p.name))].join(', ');
-  const mine = [...new Set(items.slice().sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 25).map(p => p.name))].join(', ');
-  return (VOCAB + (mine ? ', ' + mine : '')).slice(-700);
-}
-function sayNow(t) { return t === 'price' ? 'Ahora di el precio, por ejemplo “nueve soles con cincuenta”.' : t === 'name' ? 'Di el producto y la marca, por ejemplo “aceite Cocinero de un litro”.' : 'Di lo que buscas.'; }
-// al terminar el producto, pasa solo al precio
-function afterStep(target) {
-  if (target === 'name' && flow && gotText && !$('fPrice').value && $('edit').open) { setTimeout(() => { if ($('edit').open && !phase) startDict('price', true); }, 250); return true; }
-  flow = false; return false;
-}
-function doneMsg() { return $('fPrice').value ? 'Listo. Revisa el nombre y el precio y guarda.' : 'Listo. No escuché el precio: escríbelo en Precio.'; }
-const DENIED = 'El micrófono está bloqueado para esta app. Toca el candado junto a la dirección (o el menú → Configuración del sitio) → Micrófono → Permitir. En el celular revisa también Ajustes → Aplicaciones → tu navegador → Permisos → Micrófono. Mientras tanto puedes escribir.';
-function micError(e) { return e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? DENIED : e && e.name === 'NotFoundError' ? 'No encuentro un micrófono en este equipo.' : 'No pude usar el micrófono: ' + (e && (e.message || e.name) || e); }
-
-let cancelRec = false;
-function stopDict(cancel) {
-  if (cancel) { cancelRec = true; flow = false; }
-  if (rec) { try { rec.stop(); } catch {} }
-  if (recorder && recorder.state === 'recording') { try { recorder.stop(); } catch {} }
-}
-async function startDict(target, chained) {
-  if (!engine) return;
-  if (phase === 'prep' || phase === 'think') return; // ya está trabajando: no arrancar dos veces
-  if (phase === 'listen') { flow = false; stopDict(); return; }   // tocar mientras escucha = terminar
-  if (!chained) flow = target === 'add';
-  if (target === 'add') target = 'name';
-  dTarget = target; dBase = ''; cancelRec = false; gotText = false;
-  if (target === 'q') $('q').value = '';
-  phase = 'prep'; paintMic(); vSay(chained ? 'Ahora el precio…' : 'Preparando el micrófono…');
-  if (engine === 'whisper') return startWhisper(target);
-  // Pide el micrófono en cada toque: si el navegador aún no tiene tu respuesta, muestra el aviso de permiso.
-  try { const m = await navigator.mediaDevices.getUserMedia({audio: true}); m.getTracks().forEach(t => t.stop()); await new Promise(r => setTimeout(r, 350)); }
-  catch (e) { if (e && e.name !== 'NotFoundError' || !e) { vSay(micError(e), true); endDict(); return; } }
-  if (dTarget !== target) return;
-  listen(target);
-}
-function toWhisper(target, why) {
-  if (!canRec) { vSay('El dictado no funciona en este navegador. Escríbelo o usa el micrófono del teclado.', true); endDict(); return; }
-  engine = 'whisper'; ls.set('catalogo.voz', 'whisper');
-  vSay(why); startWhisper(target);
-}
-
-/* ----- motor 1: dictado del navegador ----- */
-function listen(target) {
-  heard = false; started = false;
-  const r = rec = new SR();
-  if (LANGS[langI]) r.lang = LANGS[langI];
-  r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
-  r.onstart = r.onaudiostart = () => { if (!started) { started = true; clearTimeout(watch); phase = 'listen'; paintMic(); vSay(sayNow(target)); } };
-  r.onresult = ev => { let txt = ''; for (const res of ev.results) txt += res[0].transcript + ' '; if (txt.trim()) heard = true; putText(target, txt); };
-  r.onerror = ev => {
-    const e = ev.error;
-    if (e === 'language-not-supported' && langI < LANGS.length - 1) { langI++; ls.set('catalogo.lang', String(langI)); r.onend = null; listen(target); return; }
-    if (e === 'network' || e === 'service-not-allowed' || e === 'language-not-supported') { r.onend = null; clearTimeout(watch); toWhisper(target, 'El dictado del navegador no responde; uso el reconocimiento de la app.'); return; }
-    heard = true;
-    if (e === 'not-allowed') vSay(DENIED, true);
-    else if (e === 'audio-capture') vSay('Otra app está usando el micrófono. Ciérrala y vuelve a tocar el botón.', true);
-    else if (e === 'no-speech') vSay('No te escuché. Toca el botón y habla más cerca.', true);
-    else if (e !== 'aborted') vSay('El dictado falló (' + e + '). Puedes escribirlo.', true);
+/* ================= Administrar etiquetas ================= */
+let etTipo = 'prod';
+function hojaEtiquetas() {
+  const all = [...etiquetas(etTipo).values()].sort((a, b) => a.t.localeCompare(b.t, 'es'));
+  const tuyas = all.filter(e => e.src === 'mia');
+  sheet('Etiquetas', `
+    <div class="seg" role="tablist">${Object.entries(NOMBRE).map(([k, v]) => `<button type="button" role="tab" data-et="${k}" aria-selected="${k === etTipo}">${v === 'categoría' ? 'Categorías' : v === 'marca' ? 'Marcas' : 'Productos'}</button>`).join('')}</div>
+    <form id="etForm" class="etadd"><input id="etNew" placeholder="Nueva etiqueta de ${NOMBRE[etTipo]}" autocomplete="off" aria-label="Nueva etiqueta">${etTipo === 'prod' ? `<input id="etCat" list="etCats" placeholder="Categoría" autocomplete="off" aria-label="Categoría del producto"><datalist id="etCats">${[...etiquetas('cat').values()].map(e => `<option value="${esc(e.t)}">`).join('')}</datalist>` : ''}<button class="btn pri" type="submit">Agregar</button></form>
+    <input id="etQ" type="search" placeholder="Buscar entre ${all.length} etiquetas…" autocomplete="off" aria-label="Buscar etiqueta" class="etq">
+    <p class="meta" style="margin:0">${tuyas.length ? `Agregaste ${tuyas.length}. ` : ''}Toca la × para quitar una etiqueta que no usas.</p>
+    <div class="etlist" id="etList"></div>`);
+  const pintar = () => {
+    const q = norm($('etQ').value).trim();
+    const list = all.filter(e => !q || norm(e.t).includes(q)).slice(0, 300);
+    $('etList').innerHTML = list.map(e => `<span class="tag${e.src === 'mia' ? ' mia' : ''}">${esc(e.t)}<button type="button" data-quitar="${esc(e.t)}" aria-label="Quitar ${esc(e.t)}">×</button></span>`).join('') || '<span class="meta">Ninguna coincide.</span>';
   };
-  r.onend = () => {
-    clearTimeout(watch);
-    if (rec !== r) return;
-    const bad = $('vState').classList.contains('bad');
-    if (!heard) vSay('No te escuché. Toca el botón y habla más cerca.', true);
-    endDict();
-    if (heard && !bad && target !== 'q' && !afterStep(target)) vSay(doneMsg());
-  };
-  try { r.start(); } catch { toWhisper(target, 'Uso el reconocimiento de voz de la app.'); return; }
-  clearTimeout(watch);
-  // si en 5 s no arrancó, este navegador no tiene dictado de verdad: se pasa a Whisper
-  watch = setTimeout(() => { if (rec === r && !started) { r.onend = null; r.onerror = null; try { r.abort(); } catch {} rec = null; toWhisper(target, 'Este navegador no tiene dictado propio; uso el reconocimiento de la app.'); } }, 5000);
+  pintar();
+  $('etQ').oninput = pintar;
+  $('etForm').onsubmit = ev => { ev.preventDefault(); const t = agregarEtiqueta(etTipo, $('etNew').value, $('etCat')?.value.trim()); if (t) { toast(`Etiqueta agregada: ${t}`); hojaEtiquetas(); $('etNew').focus(); } };
+  $('etList').onclick = ev => { const b = ev.target.closest('[data-quitar]'); if (b) { quitarEtiqueta(etTipo, b.dataset.quitar); b.parentElement.remove(); } };
+  $('sB').querySelector('.seg').onclick = ev => { const b = ev.target.closest('[data-et]'); if (b) { etTipo = b.dataset.et; hojaEtiquetas(); } };
 }
-
-/* ----- motor 2: Whisper dentro de la app ----- */
-let vozModel = ls.get('catalogo.modelo') || 'base';
-function setModel(m) { if (m === vozModel) return; vozModel = m; ls.set('catalogo.modelo', m); if (worker) { worker.terminate(); worker = null; dl = {}; dlOn = false; } }
-let worker = null, wReady = null, wJobs = new Map(), wId = 0, dl = {}, dlOn = false;
-function whisper() {
-  if (!worker) {
-    worker = new Worker('voz-worker.js', {type: 'module'});
-    wReady = new Promise((res, rej) => {
-      worker.onmessage = e => {
-        const m = e.data;
-        if (m.t === 'progress') { if (m.total) { dl[m.file] = [m.loaded || 0, m.total]; if (!m.done) dlOn = true; } showDl(); }
-        else if (m.t === 'ready') { dlOn = false; res(); }
-        else if (m.t === 'text' || m.t === 'error') { const j = wJobs.get(m.id); if (j) { wJobs.delete(m.id); m.t === 'text' ? j.res(m.text) : j.rej(new Error(m.msg)); } else if (m.t === 'error') rej(new Error(m.msg)); }
-      };
-      worker.onerror = e => { rej(new Error(e.message || 'no se pudo cargar')); };
-    });
-    wReady.catch(() => { worker && worker.terminate(); worker = null; dl = {}; dlOn = false; });
-    worker.postMessage({t: 'load', model: vozModel});
-  }
-  return wReady;
-}
-function showDl() {
-  if (!dlOn || !phase) return;
-  const v = Object.values(dl), got = v.reduce((a, x) => a + x[0], 0), tot = v.reduce((a, x) => a + x[1], 0);
-  if (!tot) return;
-  const pct = Math.min(100, Math.round(got / tot * 100));
-  const msg = `Descargando el reconocimiento de voz (solo la primera vez): ${pct} % de ${Math.round(tot / 1e6)} MB`;
-  vSay(phase === 'listen' ? sayNow(dTarget) + ' ' + msg : msg);
-}
-const transcribe = (audio, prompt) => whisper().then(() => new Promise((res, rej) => { const id = ++wId; wJobs.set(id, {res, rej}); worker.postMessage({t: 'run', id, audio, prompt, model: vozModel}, [audio.buffer]); }));
-
-let recorder = null, stream = null, meter = 0, meterAc = null, chunks = [];
-async function startWhisper(target) {
-  phase = 'prep'; paintMic();
-  whisper().catch(() => {}); // empieza a cargar (o descargar) el modelo mientras hablas
-  try { stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}}); }
-  catch (e) { vSay(micError(e), true); endDict(); return; }
-  if (dTarget !== target) { stream.getTracks().forEach(t => t.stop()); return; }
-  chunks = [];
-  try { recorder = new MediaRecorder(stream); } catch (e) { stream.getTracks().forEach(t => t.stop()); vSay('No pude grabar audio en este navegador.', true); endDict(); return; }
-  recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-  recorder.onstop = () => finishWhisper(target);
-  recorder.start();
-  phase = 'listen'; paintMic();
-  vSay(sayNow(target)); showDl();
-  // termina solo tras ~2 s de silencio después de hablar (o a los 25 s)
-  try {
-    meterAc = new AudioContext(); const an = meterAc.createAnalyser(); an.fftSize = 1024;
-    meterAc.createMediaStreamSource(stream).connect(an);
-    const buf = new Float32Array(an.fftSize), t0 = Date.now(); let spoke = false, quiet = 0;
-    meter = setInterval(() => {
-      an.getFloatTimeDomainData(buf); let s = 0; for (const x of buf) s += x * x;
-      if (Math.sqrt(s / buf.length) > 0.025) { spoke = true; quiet = 0; } else quiet += 100;
-      if ((spoke && quiet > 2000) || Date.now() - t0 > 25000 || (!spoke && Date.now() - t0 > 10000)) stopDict();
-    }, 100);
-  } catch {}
-}
-async function finishWhisper(target) {
-  clearInterval(meter); stream && stream.getTracks().forEach(t => t.stop()); try { meterAc && meterAc.close(); } catch {}
-  if (cancelRec || dTarget !== target) { endDict(); return; }
-  phase = 'think'; paintMic(); vSay('Entendiendo lo que dijiste…'); showDl();
-  try {
-    const blob = new Blob(chunks, {type: recorder.mimeType || 'audio/webm'});
-    const ac = new AudioContext({sampleRate: 16000});
-    const ab = await ac.decodeAudioData(await blob.arrayBuffer()); ac.close();
-    const audio = new Float32Array(ab.getChannelData(0));
-    let peak = 0; for (let i = 0; i < audio.length; i += 4) peak = Math.max(peak, Math.abs(audio[i]));
-    if (audio.length < 8000 || peak < 0.02) { vSay('No te escuché. Toca el botón y habla más cerca.', true); endDict(); return; }
-    let text = await transcribe(audio, promptFor(target));
-    if (cancelRec) { endDict(); return; }
-    // Whisper a veces "inventa" frases de cierre cuando no hay voz clara
-    if (/^[¡!¿\s]*(gracias( por ver)?|suscr[ií]bete|subt[ií]tulos|amara\.org|\[.*\]|\(.*\))[.!\s]*$/i.test(text)) text = '';
-    text = text.replace(/[.。]+$/, '');
-    if (!text) { vSay('No te escuché bien. Toca el botón y vuelve a decirlo.', true); flow = false; endDict(); return; }
-    putText(target, text); endDict();
-    if (target !== 'q' && !afterStep(target)) vSay(doneMsg());
-    return;
-  } catch (e) { vSay('No pude entender el audio: ' + (e.message || e) + '. Revisa tu internet (la primera vez descarga el reconocimiento) o escríbelo.', true); }
-  flow = false; endDict();
-}
-
-$('mic').onclick = () => startDict('add');
-document.querySelectorAll('.fmic').forEach(b => b.onclick = () => startDict(b.dataset.dict));
-$('qMic').onclick = () => startDict('q');
-$('edit').addEventListener('close', () => { if (dTarget === 'add') stopDict(true); searchGen++; clearTimeout(searchT); });
 
 /* ================= Avisos y hojas ================= */
 let tt;
@@ -647,17 +465,16 @@ $('menuBtn').onclick = () => {
     <p class="meta" style="margin:0">Tus productos y fotos se guardan solo en este dispositivo. Guarda una copia de vez en cuando (por ejemplo en Drive o WhatsApp) para no perderlos si cambias de celular.</p>
     <button class="btn" type="button" data-act="export">Guardar copia de seguridad</button>
     <button class="btn" type="button" data-act="import">Restaurar una copia</button>
-    ${SR && canRec ? `<button class="btn" type="button" data-act="voz">Voz: ${engine === 'whisper' ? 'reconocimiento de la app' : 'dictado del navegador'} (cambiar)</button>` : ''}
-    ${engine === 'whisper' ? `<button class="btn" type="button" data-act="modelo">${vozModel === 'small' ? 'Voz precisa activada (lenta) — volver a la rápida' : 'Usar voz más precisa (más lenta, descarga ~250 MB)'}</button>` : ''}
+    <button class="btn" type="button" data-act="etiquetas">Etiquetas: productos, marcas y categorías</button>
     ${sin ? `<button class="btn" type="button" data-act="fotos">Buscar imágenes para ${sin} producto${sin === 1 ? '' : 's'} sin foto</button>` : ''}
-    <p class="meta" style="margin:0">Imágenes automáticas: Open Food Facts, Wikipedia y Wikimedia Commons.</p>`);
+    <p class="meta" style="margin:0">Fotos de Wong, Metro y Plaza Vea${indice ? ` (lista del ${esc(indice.v)})` : ''}.</p>`);
 };
 const toData = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
 async function menuAct(a) {
   if (a === 'export') {
     const out = [];
     for (const p of items) { const {foto, ...rest} = p; out.push(foto instanceof Blob ? {...rest, foto: await toData(foto)} : rest); }
-    const blob = new Blob([JSON.stringify({app: 'catalogo', v: 1, fecha: new Date().toISOString(), productos: out})], {type: 'application/json'});
+    const blob = new Blob([JSON.stringify({app: 'catalogo', v: 2, fecha: new Date().toISOString(), etiquetas: mias, productos: out})], {type: 'application/json'});
     const d = new Date(), f = `catalogo-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
     const file = new File([blob], f, {type: 'application/json'});
     if (navigator.canShare && navigator.canShare({files: [file]}) && /android|iphone|ipad/i.test(navigator.userAgent)) {
@@ -666,8 +483,7 @@ async function menuAct(a) {
     const u = URL.createObjectURL(blob), l = document.createElement('a'); l.href = u; l.download = f; document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000);
     $('sheet').close(); toast('Copia guardada: ' + f);
   } else if (a === 'import') $('impFile').click();
-  else if (a === 'voz') { engine = engine === 'whisper' ? 'nativo' : 'whisper'; ls.set('catalogo.voz', engine); $('sheet').close(); toast(engine === 'whisper' ? 'Voz: reconocimiento de la app (funciona en Opera)' : 'Voz: dictado del navegador (Chrome, Edge)'); }
-  else if (a === 'modelo') { setModel(vozModel === 'small' ? 'base' : 'small'); $('sheet').close(); toast(vozModel === 'small' ? 'Voz precisa activada: la próxima vez descarga el modelo (~250 MB, una sola vez)' : 'Voz rápida activada'); }
+  else if (a === 'etiquetas') hojaEtiquetas();
   else if (a === 'fotos') {
     $('sheet').close();
     const list = items.filter(p => !p.foto && !p.fotoUrl && !p.noAuto); let n = 0;
@@ -680,6 +496,7 @@ $('impFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
     const j = JSON.parse(await f.text()); if (!j || !Array.isArray(j.productos)) throw new Error('El archivo no es una copia del catálogo');
+    if (j.etiquetas) for (const k of ['prod', 'marca', 'cat']) for (const x of j.etiquetas[k] || []) agregarEtiqueta(k, typeof x === 'string' ? x : x.t, x.cat);
     let n = 0;
     for (const r of j.productos) {
       if (!r || !r.id || !r.name) continue;
@@ -719,5 +536,5 @@ paintInst();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 load();
-window.__parse = parse; window.__transcribe = transcribe; window.__promptFor = promptFor; window.__parsePrice = parsePrice; window.__setModel = setModel; window.__corregir = t => corregir(t).text; window.__sug = t => sugerencias(corregir(t)); window.__search = searchImages;
+window.__fotos = buscarFotos; window.__sugerir = sugerir; window.__marcasDe = marcasDe;
 }
